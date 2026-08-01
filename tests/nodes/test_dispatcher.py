@@ -1,0 +1,151 @@
+"""Unit tests for the deterministic dispatcher node."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from codegen_workflow.nodes.dispatcher import (
+    DISPATCH_PHASE_DONE,
+    DISPATCH_PHASE_RUNNING,
+    dispatcher_node,
+    topological_task_order,
+)
+from codegen_workflow.schemas.plan import ImplementationTask
+
+
+def _task(
+    task_id: str,
+    *,
+    dependencies: list[str] | None = None,
+    files: list[str] | None = None,
+) -> dict[str, Any]:
+    """Build a minimal implementation-task payload."""
+    return {
+        "id": task_id,
+        "story_id": "S1",
+        "title": f"Task {task_id}",
+        "description": f"Implement {task_id}",
+        "task_type": "source",
+        "dependencies": dependencies or [],
+        "files": files or [f"{task_id}.py"],
+        "acceptance_criteria": [f"{task_id} file exists and is non-empty."],
+    }
+
+
+def test_topological_task_order_respects_dependencies() -> None:
+    """Dependent tasks run after their prerequisites."""
+    tasks = [
+        ImplementationTask.model_validate(_task("T3", dependencies=["T1", "T2"])),
+        ImplementationTask.model_validate(_task("T1")),
+        ImplementationTask.model_validate(_task("T2", dependencies=["T1"])),
+    ]
+    ordered = [task.id for task in topological_task_order(tasks)]
+    assert ordered.index("T1") < ordered.index("T2")
+    assert ordered.index("T2") < ordered.index("T3")
+
+
+def test_dispatcher_starts_first_task() -> None:
+    """Fresh dispatch assigns the first dependency-ready task."""
+    update = dispatcher_node(
+        {
+            "plan": {
+                "tasks": [
+                    _task("T2", dependencies=["T1"]),
+                    _task("T1"),
+                ]
+            },
+            "status": "coding",
+        }
+    )
+    assert update["dispatch_phase"] == DISPATCH_PHASE_RUNNING
+    assert update["current_task"]["id"] == "T1"
+    assert [task["id"] for task in update["pending_tasks"]] == ["T2"]
+    assert update["completed_tasks"] == []
+    assert update["status"] == "coding"
+
+
+def test_dispatcher_advances_through_tasks() -> None:
+    """After coder finishes a task, the next pending task is assigned."""
+    update = dispatcher_node(
+        {
+            "plan": {"tasks": [_task("T1"), _task("T2")]},
+            "dispatch_phase": DISPATCH_PHASE_RUNNING,
+            "current_task": _task("T1"),
+            "pending_tasks": [_task("T2")],
+            "completed_tasks": [],
+            "task_results": [],
+            "coder_result": {"summary": "did T1", "created_files": ["T1.py"]},
+            "generated_files": ["T1.py"],
+            "file_hashes": {"T1.py": "abc"},
+            "iteration": 0,
+            "status": "verifying",
+        }
+    )
+    assert update["current_task"]["id"] == "T2"
+    assert update["pending_tasks"] == []
+    assert update["completed_tasks"] == ["T1"]
+    assert update["status"] == "coding"
+    assert update["dispatch_phase"] == DISPATCH_PHASE_RUNNING
+
+
+def test_dispatcher_completes_pass_and_increments_iteration() -> None:
+    """When the queue is empty, dispatch finishes and bumps iteration."""
+    update = dispatcher_node(
+        {
+            "plan": {"tasks": [_task("T1")]},
+            "dispatch_phase": DISPATCH_PHASE_RUNNING,
+            "current_task": _task("T1"),
+            "pending_tasks": [],
+            "completed_tasks": [],
+            "task_results": [],
+            "coder_result": {
+                "summary": "did T1",
+                "created_files": ["T1.py"],
+                "modified_files": [],
+                "deleted_files": [],
+                "unresolved_issues": [],
+                "feedback_resolutions": {},
+                "manifest_compliance": {"T1.py": True},
+            },
+            "generated_files": ["T1.py"],
+            "file_hashes": {"T1.py": "abc"},
+            "iteration": 0,
+            "status": "verifying",
+        }
+    )
+    assert update["dispatch_phase"] == DISPATCH_PHASE_DONE
+    assert update["status"] == "verifying"
+    assert update["iteration"] == 1
+    assert update["completed_tasks"] == ["T1"]
+    assert update["current_task"] == {}
+    assert "T1" in update["coder_result"]["summary"]
+
+
+def test_dispatcher_full_plan_fallback_without_tasks() -> None:
+    """Plans without tasks still get one full-plan coder invocation."""
+    update = dispatcher_node(
+        {
+            "plan": {"project_name": "demo", "tasks": []},
+            "status": "coding",
+        }
+    )
+    assert update["dispatch_phase"] == DISPATCH_PHASE_RUNNING
+    assert update["current_task"] == {}
+    assert update["pending_tasks"] == []
+    assert update["status"] == "coding"
+
+
+def test_dispatcher_propagates_coder_failure() -> None:
+    """Coder failures stop the dispatch pass."""
+    update = dispatcher_node(
+        {
+            "plan": {"tasks": [_task("T1")]},
+            "dispatch_phase": DISPATCH_PHASE_RUNNING,
+            "current_task": _task("T1"),
+            "pending_tasks": [_task("T2")],
+            "status": "coder_failed",
+            "errors": [{"type": "coder_error", "message": "boom"}],
+        }
+    )
+    assert update["dispatch_phase"] == "failed"
+    assert update["status"] == "coder_failed"
