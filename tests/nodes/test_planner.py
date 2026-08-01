@@ -393,6 +393,21 @@ def test_build_planner_prompt_without_feedback() -> None:
     prompt = build_planner_prompt("Build a todo API")
     assert "Build a todo API" in prompt
     assert "None." in prompt
+    assert "Mandatory plan checklist" in prompt
+    assert "documentation task" in prompt
+    assert "integration task" in prompt
+
+
+def test_planner_system_prompt_requires_integration_and_docs() -> None:
+    """Planner system instructions require docs and FE/BE integration tasks."""
+    from codegen_workflow.nodes.planner import SYSTEM_PROMPT
+
+    assert "Required documentation task" in SYSTEM_PROMPT
+    assert "Required integration task" in SYSTEM_PROMPT
+    assert "README.md" in SYSTEM_PROMPT
+    assert "split frontend/backend" in SYSTEM_PROMPT.lower() or (
+        "UI" in SYSTEM_PROMPT and "backend" in SYSTEM_PROMPT.lower()
+    )
 
 
 def test_validation_error_from_pydantic_on_bad_dict() -> None:
