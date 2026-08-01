@@ -35,7 +35,8 @@ STATUS_COMPLETED = "completed"
 InitNext = Literal["planner", "__end__"]
 CoderGateNext = Literal["reviewer", "planner", "__end__"]
 ReviewerGateNext = Literal["package_project", "planner", "__end__"]
-PlannerNext = Literal["coder", "__end__"]
+PlannerNext = Literal["dispatcher", "__end__"]
+DispatcherNext = Literal["coder", "verify", "__end__"]
 
 
 def validate_max_iterations(value: int) -> int:
@@ -111,14 +112,14 @@ def route_after_initialize(state: WorkflowState) -> InitNext:
 def route_after_planner(state: WorkflowState) -> PlannerNext:
     """Route after the planner node completes.
 
-    Normal routing is planner → coder. A planner failure with recorded
-    errors routes to a terminal end state.
+    Normal routing is planner → dispatcher. A planner failure with
+    recorded errors routes to a terminal end state.
 
     Args:
         state: Current workflow state after the planner node.
 
     Returns:
-        ``\"coder\"`` on success, otherwise ``\"__end__\"``.
+        ``\"dispatcher\"`` on success, otherwise ``\"__end__\"``.
     """
     planner_errors = state.get("planner_errors") or []
     status = str(state.get("status") or "")
@@ -131,7 +132,37 @@ def route_after_planner(state: WorkflowState) -> PlannerNext:
         return "__end__"
     if not state.get("plan"):
         return "__end__"
-    return "coder"
+    return "dispatcher"
+
+
+def route_after_dispatcher(state: WorkflowState) -> DispatcherNext:
+    """Route after the dispatcher assigns or completes plan tasks.
+
+    Args:
+        state: Current workflow state after the dispatcher node.
+
+    Returns:
+        ``\"coder\"`` when a task is ready, ``\"verify\"`` when every
+        task in the pass is done, otherwise ``\"__end__\"``.
+    """
+    status = str(state.get("status") or "")
+    phase = str(state.get("dispatch_phase") or "")
+    if status in {
+        STATUS_CODER_FAILED,
+        "dispatcher_failed",
+        STATUS_PLANNER_FAILED,
+        STATUS_INVALID_INPUT,
+        "failed",
+        "error",
+    }:
+        return "__end__"
+    if phase == "failed":
+        return "__end__"
+    if status == "verifying" or phase == "done":
+        return "verify"
+    if status == "coding" or phase == "running":
+        return "coder"
+    return "__end__"
 
 
 def route_after_coder_gate(state: WorkflowState) -> CoderGateNext:

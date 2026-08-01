@@ -1,13 +1,15 @@
 """Assemble the greenfield code-generation LangGraph workflow.
 
 The graph receives only ``user_request``, creates a UUID-scoped
-workspace, and sequences planner → coder → verify → reviewer →
-human gate → packaging with deterministic, bounded routing.
+workspace, and sequences planner → dispatcher → coder (per task) →
+verify → reviewer → human gate → packaging with deterministic, bounded
+routing.
 
-Automated review runs before any human interrupt. Human
-``request_changes`` and ``replan`` decisions both return to the
-planner in revision mode before coding again. Human ``approve``
-packages the candidate into a downloadable ZIP.
+The dispatcher is a deterministic node that assigns each planner task to
+the unique coder node. Automated review runs before any human interrupt.
+Human ``request_changes`` and ``replan`` decisions both return to the
+planner in revision mode before coding again. Human ``approve`` packages
+the candidate into a downloadable ZIP.
 
 Checkpointing is used for durable workflow state, interruption,
 recovery, and resumption — not as chat-memory storage.
@@ -32,12 +34,14 @@ from langgraph.graph._node import StateNode
 from langgraph.graph.state import CompiledStateGraph
 
 from codegen_workflow.nodes.coder import coder_node
+from codegen_workflow.nodes.dispatcher import dispatcher_node
 from codegen_workflow.nodes.human_gates import reviewer_human_gate
 from codegen_workflow.nodes.planner import planner_node
 from codegen_workflow.nodes.reviewer import reviewer_node
 from codegen_workflow.nodes.verification import verification_node
 from codegen_workflow.packaging import package_project_node
 from codegen_workflow.routing import (
+    route_after_dispatcher,
     route_after_initialize,
     route_after_planner,
     route_after_reviewer_gate,
@@ -63,6 +67,7 @@ def build_graph(
     *,
     checkpointer: Any | None = None,
     planner: StateNode[WorkflowState, None] | None = None,
+    dispatcher: StateNode[WorkflowState, None] | None = None,
     coder: StateNode[WorkflowState, None] | None = None,
     reviewer: StateNode[WorkflowState, None] | None = None,
     verify: StateNode[WorkflowState, None] | None = None,
@@ -75,6 +80,7 @@ def build_graph(
             saver suitable for local development and tests. Pass a
             persistent checkpointer for production.
         planner: Optional override for the planner node callable.
+        dispatcher: Optional override for the dispatcher node callable.
         coder: Optional override for the coder node callable.
         reviewer: Optional override for the reviewer node callable.
         verify: Optional override for the verification node callable.
@@ -104,6 +110,10 @@ def build_graph(
         planner if planner is not None else planner_node,
     )
     graph.add_node(
+        "dispatcher",
+        dispatcher if dispatcher is not None else dispatcher_node,
+    )
+    graph.add_node(
         "coder",
         coder if coder is not None else coder_node,
     )
@@ -131,13 +141,23 @@ def build_graph(
         "planner",
         route_after_planner,
         {
-            "coder": "coder",
+            "dispatcher": "dispatcher",
             "__end__": END,
         },
     )
-    # Coder never routes directly to packaging: verification, automated
-    # review, and the human gate are mandatory.
-    graph.add_edge("coder", "verify")
+    graph.add_conditional_edges(
+        "dispatcher",
+        route_after_dispatcher,
+        {
+            "coder": "coder",
+            "verify": "verify",
+            "__end__": END,
+        },
+    )
+    # Coder always returns to the dispatcher so remaining tasks can run.
+    # Verification, automated review, and the human gate stay mandatory
+    # after the dispatcher marks the pass complete.
+    graph.add_edge("coder", "dispatcher")
     graph.add_edge("verify", "reviewer")
     graph.add_edge("reviewer", "reviewer_human_gate")
     graph.add_conditional_edges(
@@ -165,8 +185,9 @@ def create_workflow(
     Args:
         checkpointer: In-memory or persistent checkpointer instance.
         workspace_base_dir: Optional parent directory for workspaces.
-        **node_overrides: Optional ``planner``, ``coder``, ``reviewer``,
-            or ``verify`` callables forwarded to :func:`build_graph`.
+        **node_overrides: Optional ``planner``, ``dispatcher``, ``coder``,
+            ``reviewer``, or ``verify`` callables forwarded to
+            :func:`build_graph`.
 
     Returns:
         Compiled workflow graph.
