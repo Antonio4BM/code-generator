@@ -6,13 +6,15 @@ used as the primary state representation.
 State invariants:
 
 - ``workflow_id`` and ``workspace_path`` are immutable after initialization.
-- ``iteration`` increments only when the coder completes an attempt.
+- ``iteration`` increments once when the dispatcher finishes a full
+  task-dispatch attempt (all plan tasks for that pass).
 - ``feedback_history`` is append-only.
 - Agent nodes return partial state updates only.
 - ``plan`` is always the authoritative complete project plan.
 - ``previous_plan`` / ``plan_diff`` describe the latest planner revision
   and stay available through verification; a new ``change_request``
   clears stale revision fields before the next planner revision.
+- ``current_task`` is set by the dispatcher for the active coder call.
 """
 
 from __future__ import annotations
@@ -33,6 +35,12 @@ class WorkflowState(TypedDict, total=False):
         change_request: Latest human-requested structural modification.
         plan_diff: Deterministic manifest diff for the latest revision.
         planner_feedback: Feedback strings used when replanning.
+        current_task: Task payload the dispatcher assigned to the coder.
+        pending_tasks: Remaining task payloads awaiting dispatch.
+        completed_tasks: Task ids finished in the active dispatch pass.
+        task_results: Per-task coder summaries for the active pass.
+        dispatch_phase: Dispatcher lifecycle (``running`` / ``done`` /
+            ``failed``).
         generated_files: Relative paths of files written by the coder.
         file_hashes: SHA-256 hashes keyed by generated file path.
         coder_result: Structured summary from the latest coder iteration.
@@ -41,7 +49,7 @@ class WorkflowState(TypedDict, total=False):
         feedback_history: Append-only log of human gate decisions.
         coder_human_decision: Latest decision from the coder human gate.
         reviewer_human_decision: Latest decision from the reviewer gate.
-        iteration: Number of completed coder iterations.
+        iteration: Number of completed dispatcher/coder attempts.
         max_iterations: Hard upper bound on coder iterations.
         status: Current workflow lifecycle status string.
         artifact_path: Path to the final ZIP archive when packaged.
@@ -58,6 +66,11 @@ class WorkflowState(TypedDict, total=False):
     change_request: dict[str, Any]
     plan_diff: dict[str, Any]
     planner_feedback: list[str]
+    current_task: dict[str, Any]
+    pending_tasks: list[dict[str, Any]]
+    completed_tasks: list[str]
+    task_results: list[dict[str, Any]]
+    dispatch_phase: str
     generated_files: list[str]
     file_hashes: dict[str, str]
     coder_result: dict[str, Any]

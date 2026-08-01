@@ -16,6 +16,7 @@ def test_trace_retrieval(client: TestClient) -> None:
     nodes = [event["node"] for event in body["events"]]
     assert "initialize_workspace" in nodes
     assert "planner" in nodes
+    assert "dispatcher" in nodes
     assert "coder" in nodes
     assert "verify" in nodes
     assert any("human_gate" in node for node in nodes)

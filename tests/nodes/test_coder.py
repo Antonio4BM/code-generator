@@ -753,3 +753,103 @@ def test_plan_revision_prompt_contains_manifest_diff() -> None:
     assert "src/demo_app/auth.py" in prompt
     assert "src/demo_app/legacy.py" in prompt
     assert "Manifest changes" in prompt
+
+
+def test_coder_prompt_scopes_to_dispatcher_task() -> None:
+    """Task-scoped prompts require implementing only the assigned task."""
+    from codegen_workflow.nodes.coder import build_coder_prompt
+    from codegen_workflow.schemas.plan import ProjectPlan
+
+    plan = ProjectPlan.model_validate(_valid_plan_dict())
+    prompt = build_coder_prompt(
+        user_request="Build demo",
+        plan=plan,
+        iteration=0,
+        existing_files=[],
+        findings=[],
+        current_task={
+            "id": "T2",
+            "story_id": "S1",
+            "title": "Implement source module",
+            "description": "Implement the primary application module.",
+            "task_type": "source",
+            "dependencies": ["T1"],
+            "files": ["src/demo_app/main.py"],
+            "acceptance_criteria": [
+                "main.py exposes a callable entrypoint named main."
+            ],
+        },
+    )
+    assert "## Current task" in prompt
+    assert "Implement ONLY this dispatcher-assigned task" in prompt
+    assert "id=T2" in prompt
+    assert "src/demo_app/main.py" in prompt
+    manifest_block = prompt.split("## File manifest (in scope)")[1].split(
+        "## Existing workspace files"
+    )[0]
+    assert "- src/demo_app/main.py" in manifest_block
+    assert "- pyproject.toml" not in manifest_block
+
+
+def test_coder_prompt_includes_integration_guidance() -> None:
+    """Integration tasks get explicit full-app wiring instructions."""
+    from codegen_workflow.nodes.coder import SYSTEM_PROMPT, build_coder_prompt
+    from codegen_workflow.schemas.plan import ProjectPlan
+
+    assert "Integration tasks" in SYSTEM_PROMPT
+    assert "Documentation tasks" in SYSTEM_PROMPT
+
+    plan = ProjectPlan.model_validate(_valid_plan_dict())
+    prompt = build_coder_prompt(
+        user_request="Build demo",
+        plan=plan,
+        iteration=0,
+        existing_files=["src/demo_app/main.py", "README.md"],
+        findings=[],
+        current_task={
+            "id": "T5",
+            "story_id": "S1",
+            "title": "Integrate frontend and backend",
+            "description": "Wire the full app so the server serves the UI.",
+            "task_type": "source",
+            "dependencies": ["T2", "T4"],
+            "files": ["src/demo_app/main.py", "README.md"],
+            "acceptance_criteria": [
+                "Server entrypoint serves index.html at /.",
+                "Frontend API paths match backend routes.",
+            ],
+        },
+    )
+    assert "## Integration guidance" in prompt
+    assert "serves the UI entry page" in prompt
+
+
+def test_coder_prompt_includes_documentation_guidance() -> None:
+    """Documentation tasks require a complete README structure."""
+    from codegen_workflow.nodes.coder import build_coder_prompt
+    from codegen_workflow.schemas.plan import ProjectPlan
+
+    plan = ProjectPlan.model_validate(_valid_plan_dict())
+    prompt = build_coder_prompt(
+        user_request="Build demo",
+        plan=plan,
+        iteration=0,
+        existing_files=["src/demo_app/main.py"],
+        findings=[],
+        current_task={
+            "id": "T4",
+            "story_id": "S1",
+            "title": "Add documentation",
+            "description": "Document install and run steps.",
+            "task_type": "documentation",
+            "dependencies": ["T1"],
+            "files": ["README.md"],
+            "acceptance_criteria": [
+                "README.md includes Overview, Requirements, Install, and Run."
+            ],
+        },
+    )
+    assert "## Documentation guidance" in prompt
+    assert "Overview" in prompt
+    assert "Install" in prompt
+    assert "Run" in prompt

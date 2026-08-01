@@ -11,6 +11,7 @@ from codegen_workflow.routing import (
     STATUS_MAX_ITERATIONS,
     iteration_limit_reached,
     route_after_coder_gate,
+    route_after_dispatcher,
     route_after_initialize,
     route_after_planner,
     route_after_reviewer_gate,
@@ -56,11 +57,52 @@ def test_route_after_initialize_invalid_input() -> None:
     )
 
 
-def test_planner_routes_to_coder_on_success() -> None:
-    """Successful planner output routes to the coder."""
+def test_planner_routes_to_dispatcher_on_success() -> None:
+    """Successful planner output routes to the dispatcher."""
     assert (
         route_after_planner({"plan": {"project_name": "demo"}, "status": "coding"})
+        == "dispatcher"
+    )
+
+
+def test_dispatcher_routes_to_coder_while_running() -> None:
+    """Active dispatch with a coding status routes to the coder."""
+    assert (
+        route_after_dispatcher(
+            {
+                "dispatch_phase": "running",
+                "status": "coding",
+                "current_task": {"id": "T1"},
+            }
+        )
         == "coder"
+    )
+
+
+def test_dispatcher_routes_to_verify_when_done() -> None:
+    """Completed dispatch routes to verification."""
+    assert (
+        route_after_dispatcher(
+            {
+                "dispatch_phase": "done",
+                "status": "verifying",
+                "current_task": {},
+            }
+        )
+        == "verify"
+    )
+
+
+def test_dispatcher_routes_to_end_on_coder_failure() -> None:
+    """Dispatcher failures terminate the workflow."""
+    assert (
+        route_after_dispatcher(
+            {
+                "dispatch_phase": "failed",
+                "status": "coder_failed",
+            }
+        )
+        == "__end__"
     )
 
 

@@ -624,6 +624,33 @@ class WorkflowService:
             )
 
         iteration = int(values.get("iteration") or 0)
+        dispatch_phase = str(values.get("dispatch_phase") or "")
+        completed_tasks = list(values.get("completed_tasks") or [])
+        task_results = list(values.get("task_results") or [])
+        if (
+            dispatch_phase
+            or completed_tasks
+            or task_results
+            or values.get("current_task")
+            or iteration > 0
+            or values.get("coder_result")
+        ):
+            add(
+                "dispatcher",
+                dispatch_phase or ("done" if iteration > 0 else "running"),
+                (
+                    f"Dispatcher completed {len(completed_tasks)} task(s)."
+                    if completed_tasks
+                    else "Dispatcher assigned coder tasks from the plan."
+                ),
+                iteration=iteration or None,
+                details={
+                    "completed_tasks": completed_tasks,
+                    "pending_task_count": len(values.get("pending_tasks") or []),
+                    "current_task_id": (values.get("current_task") or {}).get("id"),
+                },
+            )
+
         if iteration > 0 or values.get("coder_result"):
             add(
                 "coder",
@@ -633,6 +660,7 @@ class WorkflowService:
                 iteration=iteration or None,
                 details={
                     "generated_files": list(values.get("generated_files") or []),
+                    "task_count": len(task_results) or None,
                 },
             )
 

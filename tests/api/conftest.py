@@ -49,13 +49,19 @@ def mock_planner(state: dict[str, Any]) -> dict[str, Any]:
 
 
 def mock_coder(state: dict[str, Any]) -> dict[str, Any]:
-    """Write a tiny candidate project and increment iteration."""
+    """Write a tiny candidate project for one dispatcher task.
+
+    Leave ``iteration`` unchanged while ``dispatch_phase`` is ``running``
+    so the dispatcher owns the per-pass counter.
+    """
     workspace = Path(state["workspace_path"])
     candidate = workspace / "candidate"
     candidate.mkdir(parents=True, exist_ok=True)
     (candidate / "hello.py").write_text("print('hello')\n", encoding="utf-8")
     (candidate / "README.md").write_text("# hello\n", encoding="utf-8")
-    iteration = int(state.get("iteration") or 0) + 1
+    current_iteration = int(state.get("iteration") or 0)
+    dispatch_running = str(state.get("dispatch_phase") or "") == "running"
+    iteration = current_iteration if dispatch_running else current_iteration + 1
     return {
         "generated_files": ["hello.py", "README.md"],
         "file_hashes": {"hello.py": "hash1", "README.md": "hash2"},

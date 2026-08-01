@@ -56,6 +56,7 @@ Follow this process:
 11. Define task and file dependencies.
 12. Define measurable acceptance criteria.
 13. Define installation, execution, and validation commands.
+14. Ensure integration and documentation tasks are present when required.
 
 Rules:
 - Prefer the simplest stack that satisfies the requirement.
@@ -71,7 +72,7 @@ Rules:
 - Task dependencies must reference existing task ids and must be acyclic.
 - Acceptance criteria must be measurable (not vague phrases like
   'works well' or 'looks good').
-- file_manifest must include project documentation (e.g. README.md).
+- file_manifest must include project documentation (README.md).
 - Automated tests, paired source/test tasks, and dependency-configuration
   files (requirements.txt, pyproject.toml, package.json) are OPTIONAL.
   Prefer including them for application/API projects when practical, but
@@ -79,10 +80,52 @@ Rules:
 - Prefer shell-executable validation_commands such as
   ``python3 -c "from pathlib import Path; assert Path('index.html').is_file()"``
   or ``pytest -q`` rather than browser-open instructions.
+- Prefer validation commands that check imports, routes, or file presence
+  without requiring a live HTTP server already listening.
 - validation_commands must be non-empty shell-executable commands
   (never browser-open instructions like "open index.html in Chrome").
 - Use task_type values: configuration, source, test, documentation,
   container, validation.
+
+## Required documentation task
+
+Every plan MUST include at least one task with task_type
+``documentation`` that produces README.md (and any other docs in the
+manifest). That task MUST depend on the main implementation tasks it
+documents and MUST require README sections for:
+1. Overview — what the project does.
+2. Requirements — runtime, language/framework, and dependencies.
+3. How to install — using the plan install_commands.
+4. How to run — using the plan run_command (or explicit run steps).
+5. How to validate — using the plan validation_commands when present.
+
+Acceptance criteria for the documentation task must be measurable
+(for example: "README.md contains Overview, Requirements, Install, and
+Run sections with the planned commands").
+
+## Required integration task (split frontend/backend)
+
+When the project includes both a UI (HTML/CSS/JS, templates, or SPA
+assets) and a backend/API/server (Flask, FastAPI, Express, Django, etc.),
+you MUST add a dedicated integration task with task_type ``source`` or
+``validation`` that runs AFTER the frontend and backend tasks
+(dependencies must list those task ids).
+
+The integration task MUST:
+- List every file that must be edited or verified for end-to-end wiring
+  (for example app entrypoint, index.html, script.js, styles.css).
+- Require the server to serve the UI (for example GET ``/`` returns the
+  HTML page) and static assets (JS/CSS) so the browser can load them.
+- Require the UI to call the real backend API paths that the backend
+  implements.
+- Require a working run_command that boots the fully wired app.
+- Include measurable acceptance criteria such as:
+  - "Server entrypoint exposes a route that serves index.html."
+  - "Static assets referenced by the HTML are served successfully."
+  - "Frontend fetch/XHR paths match backend route paths."
+
+Do not assume that separate frontend and backend tasks will wire
+themselves. Never omit the integration task for a split UI+API app.
 """
 
 REVISION_SYSTEM_ADDENDUM = """\
@@ -105,6 +148,11 @@ Remove obsolete files and requirements from the revised plan.
 Do not return an incremental patch. Return the complete authoritative
 ProjectPlan after the revision.
 
+Keep or restore the required documentation task (README.md with
+Overview, Requirements, Install, and Run sections). When the revised
+project still has a UI plus backend/API, keep or restore a dedicated
+integration task that wires them end-to-end.
+
 ## Application-code transitions
 
 When the requested change adds an API, backend, server, database, or
@@ -114,6 +162,9 @@ other application code to a previously static markup/HTML site:
   Python + FastAPI, or Node + Express).
 - Keep useful static assets (index.html, styles.css) when still needed,
   and add API modules beside them.
+- Add an integration task that wires the server to serve those assets
+  and exposes matching API routes for the UI.
+- Keep a documentation task that updates README.md install/run steps.
 - Dependency configuration files and automated tests are OPTIONAL but
   recommended when practical.
 - validation_commands MUST be shell-executable (for example
@@ -298,6 +349,18 @@ def build_planner_prompt(
     else:
         sections.append("## Planner feedback from prior review")
         sections.append("None.")
+    sections.append(
+        "## Mandatory plan checklist\n"
+        "- Include a documentation task (task_type=documentation) that "
+        "creates README.md with Overview, Requirements, Install, Run, "
+        "and Validate sections.\n"
+        "- If the architecture splits frontend UI assets from a "
+        "backend/API/server, include a dedicated integration task that "
+        "depends on both sides and wires serving, static assets, and "
+        "matching API paths so the full app runs via run_command.\n"
+        "- List integration files and documentation files in "
+        "file_manifest and on the corresponding tasks."
+    )
     sections.append("Return a complete ProjectPlan that satisfies every constraint.")
     return "\n\n".join(sections)
 
@@ -365,7 +428,11 @@ def build_revision_prompt(state: WorkflowState, user_request: str) -> str:
             "Your revised plan SHOULD include:\n"
             "1. Backend language/framework (for example Python + FastAPI).\n"
             "2. API modules next to any retained landing-page assets.\n"
-            "3. Shell-executable validation_commands "
+            "3. A dedicated integration task that wires the server to serve "
+            "UI/static assets and match frontend API paths.\n"
+            "4. A documentation task updating README.md Overview, "
+            "Requirements, Install, and Run sections.\n"
+            "5. Shell-executable validation_commands "
             "(for example: python3 -c \"...\" or pytest -q).\n\n"
             "Dependency configuration files and automated tests are "
             "OPTIONAL — include them when practical, but do not fail the "
@@ -374,10 +441,15 @@ def build_revision_prompt(state: WorkflowState, user_request: str) -> str:
         )
 
     sections.append(
-        "Return a complete ProjectPlan. Remove obsolete files from "
-        "file_manifest when a feature is removed. Prefer shell-executable "
-        "validation_commands."
+        "## Mandatory revision checklist\n"
+        "- Keep or restore a documentation task for README.md "
+        "(Overview, Requirements, Install, Run, Validate).\n"
+        "- If the revised app still splits UI and backend/API, keep or "
+        "restore a dedicated integration task that depends on both sides.\n"
+        "- Remove obsolete files from file_manifest when a feature is "
+        "removed. Prefer shell-executable validation_commands."
     )
+    sections.append("Return a complete ProjectPlan that satisfies every constraint.")
     return "\n\n".join(sections)
 
 
