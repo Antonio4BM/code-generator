@@ -82,13 +82,19 @@ def _mock_planner(state: dict[str, Any]) -> dict[str, Any]:
 
 
 def _mock_coder(state: dict[str, Any]) -> dict[str, Any]:
-    """Materialize a tiny candidate project and bump iteration."""
+    """Materialize a tiny candidate project for one dispatcher task.
+
+    When ``dispatch_phase`` is ``running``, leave ``iteration`` unchanged
+    so the dispatcher can bump it once per full pass.
+    """
     workspace = Path(state["workspace_path"])
     candidate = workspace / "candidate"
     candidate.mkdir(parents=True, exist_ok=True)
     (candidate / "hello.py").write_text("print('hello')\n", encoding="utf-8")
     (candidate / "README.md").write_text("# hello\n", encoding="utf-8")
-    iteration = int(state.get("iteration") or 0) + 1
+    current_iteration = int(state.get("iteration") or 0)
+    dispatch_running = str(state.get("dispatch_phase") or "") == "running"
+    iteration = current_iteration if dispatch_running else current_iteration + 1
     return {
         "generated_files": ["hello.py", "README.md"],
         "file_hashes": {"hello.py": "hash1", "README.md": "hash2"},
@@ -221,16 +227,16 @@ def test_thread_id_aligned_with_workflow_id(tmp_path: Path) -> None:
     assert thread_id in state["workspace_path"]
 
 
-def test_planner_to_coder_routing(tmp_path: Path) -> None:
-    """After planning, the coder node executes (never skipped)."""
+def test_planner_to_dispatcher_to_coder_routing(tmp_path: Path) -> None:
+    """After planning, the dispatcher runs the coder (never skipped)."""
     coder = MagicMock(side_effect=_mock_coder)
     graph = _graph(tmp_path, coder=coder)
     _run_to_human_gate(graph, "planner-coder-1")
     assert coder.call_count == 1
 
 
-def test_coder_to_verification_routing(tmp_path: Path) -> None:
-    """Coder always flows into verification."""
+def test_dispatcher_to_verification_routing(tmp_path: Path) -> None:
+    """Dispatcher routes to verification after the coder pass completes."""
     verify = MagicMock(side_effect=_mock_verify)
     graph = _graph(tmp_path, verify=verify)
     _run_to_human_gate(graph, "coder-verify-1")
@@ -385,7 +391,9 @@ def test_add_feature_request_changes_flow(tmp_path: Path) -> None:
                 created.append(rel)
             else:
                 path.write_text(path.read_text(encoding="utf-8") + "\n# touched\n", encoding="utf-8")
-        iteration = int(state.get("iteration") or 0) + 1
+        current_iteration = int(state.get("iteration") or 0)
+        dispatch_running = str(state.get("dispatch_phase") or "") == "running"
+        iteration = current_iteration if dispatch_running else current_iteration + 1
         files = [p.relative_to(candidate).as_posix() for p in candidate.rglob("*") if p.is_file()]
         return {
             "generated_files": files,
@@ -480,7 +488,9 @@ def test_remove_feature_request_changes_flow(tmp_path: Path) -> None:
             if path.exists():
                 path.unlink()
                 deleted.append(rel)
-        iteration = int(state.get("iteration") or 0) + 1
+        current_iteration = int(state.get("iteration") or 0)
+        dispatch_running = str(state.get("dispatch_phase") or "") == "running"
+        iteration = current_iteration if dispatch_running else current_iteration + 1
         files = [p.relative_to(candidate).as_posix() for p in candidate.rglob("*") if p.is_file()]
         return {
             "generated_files": files,
@@ -622,12 +632,16 @@ def test_successful_end_to_end_with_mocked_agents(tmp_path: Path) -> None:
 
 
 def test_coder_cannot_bypass_verification(tmp_path: Path) -> None:
-    """Compiled graph has an edge from coder to verify only."""
+    """Compiled graph returns coder to dispatcher; verify follows dispatch."""
     graph = _graph(tmp_path)
     drawable = graph.get_graph()
     edge_pairs = {(edge.source, edge.target) for edge in drawable.edges}
-    assert ("coder", "verify") in edge_pairs
+    assert ("coder", "dispatcher") in edge_pairs
+    assert ("coder", "verify") not in edge_pairs
     assert ("coder", "reviewer") not in edge_pairs
+    assert ("planner", "dispatcher") in edge_pairs or any(
+        edge.source == "planner" for edge in drawable.edges
+    )
     assert ("verify", "reviewer") in edge_pairs
     assert ("verify", "coder_human_gate") not in edge_pairs
     assert ("coder_human_gate", "reviewer") not in edge_pairs
