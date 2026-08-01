@@ -21,6 +21,7 @@ from codegen_workflow.routing import MAX_ITERATIONS
 from codegen_workflow.schemas.coder import CoderResult
 from codegen_workflow.schemas.plan import (
     FileSpecification,
+    ImplementationTask,
     PlanValidationError,
     ProjectPlan,
     validate_plan,
@@ -49,34 +50,76 @@ You are the coder for a greenfield code-generation workflow.
 There is no existing repository outside the provided workspace.
 Use only the provided tools to inspect and modify files.
 
+The dispatcher assigns exactly one implementation task per invocation.
+When a Current task section is present, implement ONLY that task.
+Do not implement other plan tasks, and do not expand scope beyond the
+task files and acceptance criteria except where the task itself requires
+cross-file wiring (integration) or documentation. Use the plan summary
+for language, framework, architecture, dependency, and run-command
+context.
+
 Rules:
-- The planner plan is authoritative. Do not silently redesign architecture.
+- The assigned task is authoritative for this invocation.
+- The planner plan is authoritative for project-wide choices.
+- Do not silently redesign architecture or invent unrelated files.
 - All paths are relative to the project root (candidate workspace).
-- Generate complete, runnable files. No TODO stubs for required behavior.
+- Generate complete, runnable files for the assigned task. No TODO stubs
+  for required behavior.
 - No ellipses standing in for implementation.
 - No hardcoded credentials; use environment variables for secrets.
 - Never write forbidden secret files (.env, credentials.json, etc.).
-- Include meaningful error handling.
-- Keep imports and interfaces consistent across files.
+- Include meaningful error handling in the files you touch.
+- Keep imports and interfaces consistent with existing workspace files.
 - Prefer the language and framework selected in the plan.
 - Do not add dependencies absent from the plan unless essential; if you
   must, record the reason via unresolved issues in your final summary.
 
+## Integration tasks
+
+When the Current task is an integration task (title/description mentions
+integration/wiring, or acceptance criteria require serving UI from the
+server):
+1. Read the existing backend entrypoint and frontend assets first.
+2. Wire the full app so it runs with the plan run_command.
+3. Ensure the server serves the UI entry page (for example GET ``/``
+   returns index.html) and serves referenced static assets
+   (script.js, styles.css, etc.).
+4. Align frontend fetch/XHR/API paths with real backend routes.
+5. Create any missing asset referenced by the HTML that is in the task
+   files or required for the acceptance criteria (for example styles.css).
+6. Do not leave the UI as orphaned files that the server never serves.
+
+## Documentation tasks
+
+When the Current task has task_type ``documentation`` (or creates
+README.md):
+1. Write a complete README.md (not a stub).
+2. Include at least these sections: Overview, Requirements, Install,
+   Run, and Validate (when validation_commands exist).
+3. Use the plan's install_commands, run_command, validation_commands,
+   language, framework, and dependencies — do not invent incompatible
+   instructions.
+4. Document how the wired app is started and which URLs/endpoints matter
+   for UI+API projects.
+
 Process:
 1. Inspect the workspace with list_files / read_file.
-2. For initial_generation, create every file in the plan file_manifest
-   in dependency order (depends_on).
-3. For implementation_revision, read existing files first and make
-   targeted changes while preserving the active plan.
-4. For plan_revision, reconcile the complete workspace with the revised
-   plan: create added files, delete removed files, and update retained
-   files affected by the change. Do not preserve obsolete files that the
-   revised plan no longer requires.
-5. Address verification failures, reviewer findings, and human feedback.
-6. Call resolve_feedback(finding_id, resolution) only after making the
+2. Read the Current task section and implement only its files and
+   acceptance criteria (plus required integration wiring described above).
+3. When no Current task is provided (full-plan fallback), create or
+   revise files from the plan file_manifest in dependency order, including
+   full-app wiring and README documentation.
+4. For implementation_revision, read existing files first and make
+   targeted changes for the assigned task while preserving the plan.
+5. For plan_revision, reconcile only the assigned task files with the
+   revised plan unless no task is assigned, in which case reconcile the
+   full manifest.
+6. Address verification failures, reviewer findings, and human feedback
+   only when they affect the assigned task files.
+7. Call resolve_feedback(finding_id, resolution) only after making the
    corresponding file changes.
-7. When finished, stop calling tools and reply with a short plain-text
-   summary of what you did.
+8. When finished, stop calling tools and reply with a short plain-text
+   summary of what you did for this task.
 """
 
 
@@ -254,6 +297,159 @@ def extract_findings(state: WorkflowState) -> list[tuple[str, str]]:
     return findings
 
 
+def _normalize_task(
+    current_task: dict[str, Any] | ImplementationTask | None,
+) -> ImplementationTask | None:
+    """Parse an optional dispatcher task payload.
+
+    Args:
+        current_task: Raw task dict from state, model instance, or None.
+
+    Returns:
+        Validated task, or ``None`` when absent/invalid.
+    """
+    if current_task is None:
+        return None
+    if isinstance(current_task, ImplementationTask):
+        return current_task
+    if not isinstance(current_task, dict) or not current_task:
+        return None
+    try:
+        return ImplementationTask.model_validate(current_task)
+    except (ValidationError, ValueError, TypeError):
+        return None
+
+
+def _is_integration_task(task: ImplementationTask) -> bool:
+    """Return whether a task is an end-to-end integration/wiring task.
+
+    Args:
+        task: Dispatcher-assigned implementation task.
+
+    Returns:
+        True when title, description, or acceptance criteria indicate
+        frontend/backend wiring responsibilities.
+    """
+    haystack = " ".join(
+        [
+            task.title,
+            task.description,
+            " ".join(task.acceptance_criteria),
+            task.task_type,
+        ]
+    ).lower()
+    markers = (
+        "integrat",
+        "wiring",
+        "wire the",
+        "end-to-end",
+        "end to end",
+        "serve the ui",
+        "serve index",
+        "static asset",
+        "full app",
+    )
+    return any(marker in haystack for marker in markers)
+
+
+def _is_documentation_task(task: ImplementationTask) -> bool:
+    """Return whether a task is a documentation/README task.
+
+    Args:
+        task: Dispatcher-assigned implementation task.
+
+    Returns:
+        True when the task type or files indicate documentation work.
+    """
+    if task.task_type == "documentation":
+        return True
+    normalized = {path.replace("\\", "/").lower() for path in task.files}
+    if any(path == "readme.md" or path.endswith("/readme.md") for path in normalized):
+        return True
+    haystack = f"{task.title} {task.description}".lower()
+    return "readme" in haystack or "documentation" in haystack
+
+
+def _manifest_for_task(
+    plan: ProjectPlan,
+    task: ImplementationTask | None,
+) -> list[FileSpecification]:
+    """Select manifest entries relevant to the assigned task.
+
+    Args:
+        plan: Validated project plan.
+        task: Dispatcher-assigned task, if any.
+
+    Returns:
+        Task-scoped manifest entries, or the full manifest when no task
+        files are declared. Integration tasks also include likely UI and
+        server entry files from the plan manifest.
+    """
+    if task is None or not task.files:
+        return list(plan.file_manifest)
+    wanted = {path.replace("\\", "/") for path in task.files}
+    if _is_integration_task(task):
+        for spec in plan.file_manifest:
+            path = spec.path.replace("\\", "/")
+            lower = path.lower()
+            if (
+                lower.endswith(
+                    (
+                        "index.html",
+                        "script.js",
+                        "styles.css",
+                        "style.css",
+                        "app.py",
+                        "main.py",
+                        "server.js",
+                        "server.ts",
+                    )
+                )
+                or lower.endswith("/app.py")
+                or lower.endswith("/main.py")
+            ):
+                wanted.add(path)
+    scoped = [
+        spec
+        for spec in plan.file_manifest
+        if spec.path.replace("\\", "/") in wanted
+    ]
+    return scoped or list(plan.file_manifest)
+
+
+def _task_guidance_section(task: ImplementationTask) -> str | None:
+    """Build extra prompt guidance for integration or documentation tasks.
+
+    Args:
+        task: Dispatcher-assigned implementation task.
+
+    Returns:
+        Guidance markdown section, or ``None`` when not applicable.
+    """
+    if _is_integration_task(task):
+        return (
+            "## Integration guidance\n"
+            "This is a full-app integration task.\n"
+            "Read existing backend and frontend files before editing.\n"
+            "Wire the server so it serves the UI entry page and static "
+            "assets, and ensure frontend API calls match backend routes.\n"
+            "After wiring, the plan run_command must start a usable app "
+            "(not disconnected orphan HTML/JS files)."
+        )
+    if _is_documentation_task(task):
+        return (
+            "## Documentation guidance\n"
+            "Write a complete README.md with these sections:\n"
+            "1. Overview\n"
+            "2. Requirements\n"
+            "3. Install (use plan install_commands)\n"
+            "4. Run (use plan run_command)\n"
+            "5. Validate (use plan validation_commands when present)\n"
+            "Describe the real wired application, not placeholders."
+        )
+    return None
+
+
 def build_coder_prompt(
     *,
     user_request: str,
@@ -263,8 +459,9 @@ def build_coder_prompt(
     findings: list[tuple[str, str]],
     mode: str | None = None,
     plan_diff: dict[str, Any] | None = None,
+    current_task: dict[str, Any] | ImplementationTask | None = None,
 ) -> str:
-    """Build the human prompt for one coder iteration.
+    """Build the human prompt for one coder invocation.
 
     Args:
         user_request: Original software requirement.
@@ -274,6 +471,7 @@ def build_coder_prompt(
         findings: Extracted findings to address.
         mode: Optional explicit coder mode.
         plan_diff: Optional manifest diff for plan-revision mode.
+        current_task: Task assigned by the dispatcher for this call.
 
     Returns:
         Prompt text for the tool-calling model.
@@ -281,12 +479,14 @@ def build_coder_prompt(
     resolved_mode = mode or (
         "implementation_revision" if existing_files else "initial_generation"
     )
-    ordered = topological_file_order(plan.file_manifest)
+    task = _normalize_task(current_task)
+    scoped_manifest = _manifest_for_task(plan, task)
+    ordered = topological_file_order(scoped_manifest)
     findings_block = (
         "\n".join(f"- {fid}: {desc}" for fid, desc in findings) if findings else "None."
     )
     manifest_lines = []
-    for spec in plan.file_manifest:
+    for spec in scoped_manifest:
         manifest_lines.append(
             f"- {spec.path} [{spec.file_type}] depends_on={spec.depends_on}: "
             f"{spec.purpose}"
@@ -304,30 +504,74 @@ def build_coder_prompt(
         f"install_commands={plan.install_commands}\n"
         f"validation_commands={plan.validation_commands}\n"
         f"run_command={plan.run_command}",
-        "## Recommended generation order\n" + "\n".join(f"- {p}" for p in ordered),
-        "## File manifest\n" + "\n".join(manifest_lines),
-        "## Existing workspace files\n"
-        + (
-            "\n".join(f"- {p}" for p in existing_files)
-            if existing_files
-            else "None."
-        ),
-        "## Findings to address\n" + findings_block,
     ]
+
+    if task is not None:
+        criteria = "\n".join(f"- {item}" for item in task.acceptance_criteria)
+        files = "\n".join(f"- {path}" for path in task.files) if task.files else "- None."
+        sections.append(
+            "## Current task\n"
+            "Implement ONLY this dispatcher-assigned task. Do not perform "
+            "other plan tasks in this invocation.\n\n"
+            f"id={task.id}\n"
+            f"story_id={task.story_id}\n"
+            f"title={task.title}\n"
+            f"task_type={task.task_type}\n"
+            f"dependencies={task.dependencies}\n"
+            f"description={task.description}\n\n"
+            f"Task files:\n{files}\n\n"
+            f"Acceptance criteria:\n{criteria}"
+        )
+        guidance = _task_guidance_section(task)
+        if guidance:
+            sections.append(guidance)
+    else:
+        sections.append(
+            "## Current task\n"
+            "None. Full-plan fallback: implement the scoped file manifest "
+            "for this invocation, including full-app wiring and README "
+            "documentation when the plan requires them."
+        )
+
+    sections.extend(
+        [
+            "## Recommended generation order\n"
+            + ("\n".join(f"- {p}" for p in ordered) if ordered else "- None."),
+            "## File manifest (in scope)\n"
+            + ("\n".join(manifest_lines) if manifest_lines else "- None."),
+            "## Existing workspace files\n"
+            + (
+                "\n".join(f"- {p}" for p in existing_files)
+                if existing_files
+                else "None."
+            ),
+            "## Findings to address\n" + findings_block,
+        ]
+    )
 
     if resolved_mode == "plan_revision":
         diff = plan_diff or {}
         added = list(diff.get("added") or [])
         removed = list(diff.get("removed") or [])
         retained = list(diff.get("retained") or [])
+        if task is not None and task.files:
+            wanted = {path.replace("\\", "/") for path in task.files}
+            added = [path for path in added if path.replace("\\", "/") in wanted]
+            removed = [path for path in removed if path.replace("\\", "/") in wanted]
+            retained = [path for path in retained if path.replace("\\", "/") in wanted]
         sections.extend(
             [
                 "## Plan revision\n"
                 "The project plan has been revised.\n\n"
                 "The revised plan is authoritative.\n\n"
-                "Reconcile the complete workspace with the revised plan.\n\n"
-                "Files added to the manifest must be created.\n"
-                "Files removed from the manifest must be deleted.\n"
+                + (
+                    "Reconcile only the Current task files with the revised plan.\n"
+                    if task is not None
+                    else "Reconcile the complete workspace with the revised plan.\n"
+                )
+                + "\n"
+                "Files added to the in-scope manifest must be created.\n"
+                "Files removed from the in-scope manifest must be deleted.\n"
                 "Retained files must be updated when affected by the "
                 "requested feature change.\n\n"
                 "Do not preserve obsolete files from the previous plan "
@@ -353,12 +597,13 @@ def build_coder_prompt(
         sections.append(
             "## Implementation revision\n"
             "Preserve the active plan. Read existing files first and make "
-            "targeted changes to address findings without redesigning the "
-            "project structure."
+            "targeted changes for the Current task (and applicable findings) "
+            "without redesigning the project structure."
         )
 
     sections.append(
-        "Use tools to implement the required files, then stop with a short summary."
+        "Use tools to implement only the Current task files, then stop with "
+        "a short summary of this task."
     )
     return "\n\n".join(sections)
 
@@ -467,12 +712,24 @@ def run_tool_loop(
 def compute_manifest_compliance(
     tools: WorkspaceFileTools,
     plan: ProjectPlan,
+    *,
+    current_task: dict[str, Any] | ImplementationTask | None = None,
 ) -> dict[str, bool]:
-    """Map each planned manifest path to whether it exists on disk."""
+    """Map in-scope planned paths to whether they exist on disk.
+
+    Args:
+        tools: Workspace toolkit bound to the candidate directory.
+        plan: Validated project plan.
+        current_task: Optional dispatcher task used to scope compliance.
+
+    Returns:
+        Mapping of relative path to existence boolean.
+    """
     existing = set(tools.list_files())
+    scoped = _manifest_for_task(plan, _normalize_task(current_task))
     return {
         spec.path.replace("\\", "/"): spec.path.replace("\\", "/") in existing
-        for spec in plan.file_manifest
+        for spec in scoped
     }
 
 
@@ -483,13 +740,18 @@ def build_coder_result(
     findings: list[tuple[str, str]],
     summary: str,
     tool_call_count: int,
+    current_task: dict[str, Any] | ImplementationTask | None = None,
 ) -> CoderResult:
     """Assemble the typed coder result from tools state and findings.
 
     Resolutions are kept only when this iteration mutated at least one
     file; otherwise proposed resolutions are demoted to unresolved issues.
     """
-    compliance = compute_manifest_compliance(tools, plan)
+    compliance = compute_manifest_compliance(
+        tools,
+        plan,
+        current_task=current_task,
+    )
     missing = [path for path, present in compliance.items() if not present]
     unresolved: list[str] = []
     if missing:
@@ -583,7 +845,11 @@ def coder_node(
     max_generated_files: int = DEFAULT_MAX_GENERATED_FILES,
     max_model_retries: int = MAX_MODEL_RETRIES,
 ) -> dict[str, Any]:
-    """Create or revise project files from the validated plan.
+    """Create or revise project files for the dispatcher-assigned task.
+
+    When ``dispatch_phase`` is ``running``, this node performs one task
+    without incrementing the workflow ``iteration`` counter. The
+    dispatcher increments ``iteration`` once after all tasks finish.
 
     Args:
         state: Workflow state after planning or a change request.
@@ -596,10 +862,12 @@ def coder_node(
 
     Returns:
         State update with ``generated_files``, ``file_hashes``,
-        ``coder_result``, incremented ``iteration``, and ``status``.
+        ``coder_result``, ``iteration``, and ``status``.
     """
     current_iteration = int(state.get("iteration") or 0)
-    next_iteration = current_iteration + 1
+    dispatch_running = str(state.get("dispatch_phase") or "") == "running"
+    # Dispatcher owns the attempt counter for multi-task passes.
+    next_iteration = current_iteration if dispatch_running else current_iteration + 1
     max_iterations = int(state.get("max_iterations") or MAX_CODER_ITERATIONS)
     if current_iteration >= max_iterations:
         return _failure_update(
@@ -638,6 +906,7 @@ def coder_node(
             unresolved=["invalid_plan"],
         )
 
+    current_task = dict(state.get("current_task") or {})
     candidate = candidate_dir(workspace_path)
     tools = WorkspaceFileTools(
         candidate,
@@ -662,6 +931,7 @@ def coder_node(
                 findings=findings,
                 mode=mode,
                 plan_diff=plan_diff,
+                current_task=current_task,
             )
         ),
     ]
@@ -712,11 +982,12 @@ def coder_node(
         findings=findings,
         summary=summary,
         tool_call_count=tool_call_count,
+        current_task=current_task,
     )
 
-    # Missing mandatory manifest files are treated as a soft failure only when
-    # nothing was produced; otherwise surface them in unresolved_issues and
-    # still advance to verification so deterministic checks can run.
+    # Missing mandatory in-scope files are a soft failure only when nothing
+    # was produced; otherwise surface them in unresolved_issues and return
+    # to the dispatcher so the remaining tasks (or verification) can run.
     missing = [path for path, ok in result.manifest_compliance.items() if not ok]
     if missing and not (
         result.created_files or result.modified_files or existing_files
