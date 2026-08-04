@@ -67,19 +67,6 @@ def mock_coder(state: dict[str, Any]) -> dict[str, Any]:
         "file_hashes": {"hello.py": "hash1", "README.md": "hash2"},
         "coder_result": {"summary": f"Generated hello CLI (iteration {iteration})"},
         "iteration": iteration,
-        "status": "verifying",
-    }
-
-
-def mock_verify(state: dict[str, Any]) -> dict[str, Any]:
-    """Return a passing verification report."""
-    return {
-        "verification_report": {
-            "passed": True,
-            "overall_status": "passed",
-            "commands": [],
-            "errors": [],
-        },
         "status": "reviewing",
     }
 
@@ -145,7 +132,6 @@ def mock_graph(workspace_root: Path):
         planner=mock_planner,
         coder=mock_coder,
         reviewer=mock_reviewer,
-        verify=mock_verify,
         workspace_base_dir=workspace_root,
     )
 
@@ -166,7 +152,6 @@ def planner_fail_client(api_settings: APISettings, workspace_root: Path) -> Test
         planner=failing_planner,
         coder=mock_coder,
         reviewer=mock_reviewer,
-        verify=mock_verify,
         workspace_base_dir=workspace_root,
     )
     app = create_app(settings=api_settings, graph=graph)
