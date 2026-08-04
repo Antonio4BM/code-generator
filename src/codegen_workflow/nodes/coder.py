@@ -240,7 +240,7 @@ def extract_findings(state: WorkflowState) -> list[tuple[str, str]]:
             continue
         decision = str(item.get("decision") or "")
         feedback = str(item.get("feedback") or "").strip()
-        if decision not in {"request_changes", "replan"} and not feedback:
+        if decision != "request_changes" and not feedback:
             continue
         if not feedback and decision != "request_changes":
             continue

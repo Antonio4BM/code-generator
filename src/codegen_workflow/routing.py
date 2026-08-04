@@ -220,7 +220,6 @@ def route_after_coder_gate(state: WorkflowState) -> CoderGateNext:
 
     * ``approve`` → reviewer
     * ``request_changes`` → planner (revision mode, unless iteration limit)
-    * ``replan`` → planner (revision mode, unless iteration limit)
     * ``abort`` → END
 
     When a loop-back decision would continue past ``max_iterations``,
@@ -239,10 +238,10 @@ def route_after_coder_gate(state: WorkflowState) -> CoderGateNext:
     if decision == "approve":
         return "reviewer"
 
-    if decision in {"request_changes", "replan"} and iteration_limit_reached(state):
+    if decision == "request_changes" and iteration_limit_reached(state):
         return "__end__"
 
-    if decision in {"request_changes", "replan"}:
+    if decision == "request_changes":
         return "planner"
 
     # Unknown or missing decisions are treated as terminal abort.
@@ -256,7 +255,6 @@ def route_after_reviewer_gate(state: WorkflowState) -> ReviewerGateNext:
 
     * ``approve`` → package_project
     * ``request_changes`` → planner (revision mode, unless iteration limit)
-    * ``replan`` → planner (revision mode, unless iteration limit)
     * ``abort`` → END
 
     Args:
@@ -272,10 +270,10 @@ def route_after_reviewer_gate(state: WorkflowState) -> ReviewerGateNext:
     if decision == "approve":
         return "package_project"
 
-    if decision in {"request_changes", "replan"} and iteration_limit_reached(state):
+    if decision == "request_changes" and iteration_limit_reached(state):
         return "__end__"
 
-    if decision in {"request_changes", "replan"}:
+    if decision == "request_changes":
         return "planner"
 
     return "__end__"
@@ -306,9 +304,9 @@ def status_for_terminal_gate(
     )
     if decision == "abort":
         return STATUS_ABORTED
-    if decision in {"request_changes", "replan"} and iteration_limit_reached(state):
+    if decision == "request_changes" and iteration_limit_reached(state):
         return STATUS_MAX_ITERATIONS
-    if decision in {"request_changes", "replan"}:
+    if decision == "request_changes":
         return "planning"
     if gate == "coder" and decision == "approve":
         return "awaiting_review"

@@ -23,7 +23,7 @@ from codegen_workflow.state import WorkflowState
 from codegen_workflow.workspace import candidate_dir, snapshot_candidate
 
 _ALLOWED_DECISIONS: frozenset[str] = frozenset(
-    {"approve", "request_changes", "replan", "abort"}
+    {"approve", "request_changes", "abort"}
 )
 
 
@@ -201,7 +201,7 @@ def coder_human_gate(state: WorkflowState) -> dict[str, Any]:
         "feedback_history": history,
     }
     feedback = (decision.get("feedback") or "").strip()
-    if decision["decision"] in {"request_changes", "replan"}:
+    if decision["decision"] == "request_changes":
         # Clear stale revision fields before the planner revises again.
         update["previous_plan"] = {}
         update["plan_diff"] = {}
@@ -290,7 +290,7 @@ def reviewer_human_gate(state: WorkflowState) -> dict[str, Any]:
         "feedback_history": history,
     }
     feedback = (decision.get("feedback") or "").strip()
-    if decision["decision"] in {"request_changes", "replan"}:
+    if decision["decision"] == "request_changes":
         update["previous_plan"] = {}
         update["plan_diff"] = {}
         update["change_request"] = {

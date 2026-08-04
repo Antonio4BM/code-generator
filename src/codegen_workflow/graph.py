@@ -9,9 +9,9 @@ The dispatcher is a deterministic node that assigns each planner task to
 the unique coder node. After each coder attempt, syntax and integration
 checks run; failures return to the dispatcher with feedback used to
 tighten the next coder prompt. Automated review runs before any human
-interrupt. Human ``request_changes`` and ``replan`` decisions both
-return to the planner in revision mode before coding again. Human
-``approve`` packages the candidate into a downloadable ZIP.
+interrupt. Human ``request_changes`` returns to the planner in revision
+mode before coding again. Human ``approve`` packages the candidate into
+a downloadable ZIP.
 
 Checkpointing is used for durable workflow state, interruption,
 recovery, and resumption — not as chat-memory storage.
