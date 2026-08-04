@@ -257,9 +257,6 @@ class WorkflowService:
             if values.get("plan")
             else None,
             "review_verdict": (values.get("review_report") or {}).get("verdict"),
-            "verification_passed": (values.get("verification_report") or {}).get(
-                "passed"
-            ),
             "errors": list(values.get("errors") or []),
             "artifact_hash": values.get("artifact_hash"),
         }
@@ -294,13 +291,11 @@ class WorkflowService:
             ),
             "planner_failed": "Planner failed to produce a valid plan.",
             "coder_failed": "Coder failed to produce a valid implementation.",
-            "verification_failed": "Verification failed for the generated project.",
             "reviewer_failed": "Reviewer failed to produce a valid review.",
             "packaging_failed": "Packaging failed for the approved project.",
             "invalid_input": "The ticket was rejected as invalid input.",
             "planning": "Workflow is planning.",
             "coding": "Workflow is generating code.",
-            "verifying": "Workflow is verifying generated code.",
             "reviewing": "Workflow is reviewing generated code.",
         }
         return messages.get(status, f"Workflow status: {status}")
@@ -374,7 +369,6 @@ class WorkflowService:
         allowed: set[str] = {
             "planning",
             "coding",
-            "verifying",
             "awaiting_coder_approval",
             "reviewing",
             "awaiting_reviewer_approval",
@@ -383,7 +377,6 @@ class WorkflowService:
             "max_iterations_reached",
             "planner_failed",
             "coder_failed",
-            "verification_failed",
             "reviewer_failed",
             "packaging_failed",
             "invalid_input",
@@ -661,19 +654,6 @@ class WorkflowService:
                 details={
                     "generated_files": list(values.get("generated_files") or []),
                     "task_count": len(task_results) or None,
-                },
-            )
-
-        verification = values.get("verification_report") or {}
-        if verification:
-            add(
-                "verify",
-                "passed" if verification.get("passed") else "failed",
-                "Verification completed.",
-                iteration=iteration or None,
-                details={
-                    "overall_status": verification.get("overall_status"),
-                    "passed": verification.get("passed"),
                 },
             )
 
