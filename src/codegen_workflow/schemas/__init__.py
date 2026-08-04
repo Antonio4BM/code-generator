@@ -13,11 +13,9 @@ from codegen_workflow.schemas.plan import (
     validate_plan,
 )
 from codegen_workflow.schemas.review import ReviewFinding, ReviewReport
-from codegen_workflow.schemas.verification import CommandResult, VerificationReport
 
 __all__ = [
     "CoderResult",
-    "CommandResult",
     "DecisionLiteral",
     "Epic",
     "FileSpecification",
@@ -28,7 +26,6 @@ __all__ = [
     "ReviewFinding",
     "ReviewReport",
     "UserStory",
-    "VerificationReport",
     "collect_plan_validation_errors",
     "validate_plan",
 ]
