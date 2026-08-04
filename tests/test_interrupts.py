@@ -39,21 +39,9 @@ def _mock_coder(state: dict[str, Any]) -> dict[str, Any]:
         "file_hashes": {"hello.py": "abc"},
         "coder_result": {"summary": f"iteration {iteration}"},
         "iteration": iteration,
-        "status": "verifying",
-    }
-
-
-def _mock_verify(state: dict[str, Any]) -> dict[str, Any]:
-    """Return a passing verification report without running processes."""
-    return {
-        "verification_report": {
-            "passed": True,
-            "overall_status": "passed",
-            "commands": [],
-            "errors": [],
-        },
         "status": "reviewing",
     }
+
 
 
 def _mock_reviewer(state: dict[str, Any]) -> dict[str, Any]:
@@ -78,7 +66,6 @@ def _build(tmp_path: Path):
         planner=_mock_planner,
         coder=_mock_coder,
         reviewer=_mock_reviewer,
-        verify=_mock_verify,
         workspace_base_dir=tmp_path,
     )
     return graph, checkpointer
@@ -98,7 +85,7 @@ def test_state_persists_across_interrupt(tmp_path: Path) -> None:
     assert values["workflow_id"]
     assert values["workspace_path"]
     assert values["generated_files"] == ["hello.py"]
-    assert values["verification_report"]["passed"] is True
+    assert values["review_report"]["verdict"] == "approve"
     assert values["review_report"]["verdict"] == "approve"
     assert Path(values["workspace_path"]).exists()
 

@@ -13,8 +13,10 @@ from codegen_workflow.routing import (
     route_after_coder_gate,
     route_after_dispatcher,
     route_after_initialize,
+    route_after_integration_check,
     route_after_planner,
     route_after_reviewer_gate,
+    route_after_syntax_check,
     status_for_terminal_gate,
     validate_max_iterations,
 )
@@ -79,17 +81,17 @@ def test_dispatcher_routes_to_coder_while_running() -> None:
     )
 
 
-def test_dispatcher_routes_to_verify_when_done() -> None:
-    """Completed dispatch routes to verification."""
+def test_dispatcher_routes_to_reviewer_when_done() -> None:
+    """Completed dispatch routes to the reviewer."""
     assert (
         route_after_dispatcher(
             {
                 "dispatch_phase": "done",
-                "status": "verifying",
+                "status": "reviewing",
                 "current_task": {},
             }
         )
-        == "verify"
+        == "reviewer"
     )
 
 
@@ -117,6 +119,82 @@ def test_planner_routes_to_end_on_failure() -> None:
             }
         )
         == "__end__"
+    )
+
+
+def test_syntax_check_pass_routes_to_integration_check() -> None:
+    """Successful syntax check continues to integration check."""
+    assert (
+        route_after_syntax_check(
+            {
+                "syntax_check_passed": True,
+                "syntax_feedback": [],
+                "status": "syntax_ok",
+            }
+        )
+        == "integration_check"
+    )
+
+
+def test_syntax_check_fail_routes_to_dispatcher() -> None:
+    """Failed syntax check returns feedback to the dispatcher."""
+    assert (
+        route_after_syntax_check(
+            {
+                "syntax_check_passed": False,
+                "syntax_feedback": ["app.py:1:1: invalid syntax"],
+                "status": "syntax_check_failed",
+                "iteration": 1,
+                "max_iterations": 4,
+            }
+        )
+        == "dispatcher"
+    )
+
+
+def test_syntax_check_fail_at_limit_ends() -> None:
+    """Syntax-check retries stop at the iteration limit."""
+    assert (
+        route_after_syntax_check(
+            {
+                "syntax_check_passed": False,
+                "syntax_feedback": ["broken"],
+                "status": "syntax_check_failed",
+                "iteration": MAX_ITERATIONS,
+                "max_iterations": MAX_ITERATIONS,
+            }
+        )
+        == "__end__"
+    )
+
+
+def test_integration_check_pass_routes_to_dispatcher() -> None:
+    """Successful integration check returns to the dispatcher."""
+    assert (
+        route_after_integration_check(
+            {
+                "integration_check_passed": True,
+                "integration_feedback": [],
+                "status": "reviewing",
+            }
+        )
+        == "dispatcher"
+    )
+
+
+def test_integration_check_fail_routes_to_dispatcher() -> None:
+    """Failed integration check returns feedback to the dispatcher."""
+    assert (
+        route_after_integration_check(
+            {
+                "integration_check_passed": False,
+                "integration_feedback": ["API path mismatch"],
+                "status": "integration_check_failed",
+                "iteration": 1,
+                "max_iterations": 4,
+            }
+        )
+        == "dispatcher"
     )
 
 
@@ -217,9 +295,13 @@ def test_routing_functions_do_not_mutate_state() -> None:
         "max_iterations": 4,
         "workflow_id": "wf",
         "workspace_path": "/tmp/wf",
+        "syntax_check_passed": True,
+        "integration_check_passed": True,
     }
     snapshot = copy.deepcopy(original)
     route_after_planner(original)  # type: ignore[arg-type]
     route_after_coder_gate(original)  # type: ignore[arg-type]
     route_after_initialize(original)  # type: ignore[arg-type]
+    route_after_syntax_check(original)  # type: ignore[arg-type]
+    route_after_integration_check(original)  # type: ignore[arg-type]
     assert original == snapshot

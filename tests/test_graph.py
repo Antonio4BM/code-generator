@@ -108,31 +108,9 @@ def _mock_coder(state: dict[str, Any]) -> dict[str, Any]:
             "manifest_compliance": {"hello.py": True},
         },
         "iteration": iteration,
-        "status": "verifying",
-    }
-
-
-def _mock_verify(state: dict[str, Any]) -> dict[str, Any]:
-    """Return a deterministic passing verification report."""
-    return {
-        "verification_report": {
-            "passed": True,
-            "overall_status": "passed",
-            "commands": [
-                {
-                    "name": "validate_0",
-                    "command": ["python3", "-c", "print('ok')"],
-                    "exit_code": 0,
-                    "stdout": "ok\n",
-                    "stderr": "",
-                    "duration_seconds": 0.01,
-                    "skipped": False,
-                }
-            ],
-            "errors": [],
-        },
         "status": "reviewing",
     }
+
 
 
 def _mock_reviewer(state: dict[str, Any]) -> dict[str, Any]:
@@ -158,7 +136,6 @@ def _graph(tmp_path: Path, **overrides: Any):
         planner=overrides.get("planner", _mock_planner),
         coder=overrides.get("coder", _mock_coder),
         reviewer=overrides.get("reviewer", _mock_reviewer),
-        verify=overrides.get("verify", _mock_verify),
         workspace_base_dir=tmp_path,
     )
 
@@ -209,7 +186,7 @@ def test_workspace_creation(tmp_path: Path) -> None:
     )
     root = Path(update["workspace_path"])
     assert root.is_dir()
-    for name in ("candidate", "snapshots", "reports", "final"):
+    for name in ("candidate", "snapshots", "final"):
         assert (root / name).is_dir()
     assert update["iteration"] == 0
     assert update["max_iterations"] == MAX_ITERATIONS
@@ -235,29 +212,29 @@ def test_planner_to_dispatcher_to_coder_routing(tmp_path: Path) -> None:
     assert coder.call_count == 1
 
 
-def test_dispatcher_to_verification_routing(tmp_path: Path) -> None:
-    """Dispatcher routes to verification after the coder pass completes."""
-    verify = MagicMock(side_effect=_mock_verify)
-    graph = _graph(tmp_path, verify=verify)
-    _run_to_human_gate(graph, "coder-verify-1")
-    assert verify.call_count == 1
-
-
-def test_verification_to_human_gate_routing(tmp_path: Path) -> None:
-    """Verification and automated review precede the sole human gate."""
+def test_dispatcher_to_reviewer_routing(tmp_path: Path) -> None:
+    """Dispatcher routes to the reviewer after the coder pass completes."""
     reviewer = MagicMock(side_effect=_mock_reviewer)
     graph = _graph(tmp_path, reviewer=reviewer)
-    result, _ = _run_to_human_gate(graph, "verify-gate-1")
+    _run_to_human_gate(graph, "coder-reviewer-1")
+    assert reviewer.call_count == 1
+
+
+def test_reviewer_to_human_gate_routing(tmp_path: Path) -> None:
+    """Automated review precedes the sole human gate."""
+    reviewer = MagicMock(side_effect=_mock_reviewer)
+    graph = _graph(tmp_path, reviewer=reviewer)
+    result, _ = _run_to_human_gate(graph, "reviewer-gate-1")
     interrupt = result["__interrupt__"][0]
     payload = interrupt.value
     assert reviewer.call_count == 1
     assert payload["gate"] == "reviewer"
-    assert "verification_report" in payload
+    assert "plan_diff" in payload
     assert "review_report" in payload
     assert "generated_file_tree" in payload
 
 
-def test_verify_routes_to_reviewer_before_human_gate(tmp_path: Path) -> None:
+def test_reviewer_runs_before_human_gate(tmp_path: Path) -> None:
     """Automated reviewer runs before any human interrupt."""
     reviewer = MagicMock(side_effect=_mock_reviewer)
     graph = _graph(tmp_path, reviewer=reviewer)
@@ -314,7 +291,6 @@ def test_reviewer_approval_to_packaging(tmp_path: Path) -> None:
     assert final["artifact_hash"]
     assert Path(final["artifact_path"]).is_file()
     assert final["generated_files"]
-    assert final["verification_report"]
     assert final["review_report"]
 
 
@@ -408,7 +384,7 @@ def test_add_feature_request_changes_flow(tmp_path: Path) -> None:
                 "manifest_compliance": {path: True for path in files},
             },
             "iteration": iteration,
-            "status": "verifying",
+            "status": "reviewing",
         }
 
     graph = _graph(tmp_path, planner=planner, coder=coder)
@@ -505,7 +481,7 @@ def test_remove_feature_request_changes_flow(tmp_path: Path) -> None:
                 "manifest_compliance": {path: True for path in files},
             },
             "iteration": iteration,
-            "status": "verifying",
+            "status": "reviewing",
         }
 
     graph = _graph(tmp_path, planner=planner, coder=coder)
@@ -613,7 +589,6 @@ def test_successful_end_to_end_with_mocked_agents(tmp_path: Path) -> None:
         planner=_mock_planner,
         coder=_mock_coder,
         reviewer=_mock_reviewer,
-        verify=_mock_verify,
     )
     config = run_config_for_thread()
     graph.invoke({"user_request": "Build a hello CLI"}, config=config)
@@ -627,23 +602,24 @@ def test_successful_end_to_end_with_mocked_agents(tmp_path: Path) -> None:
     assert final["artifact_path"].endswith(".zip")
     assert len(final["artifact_hash"]) == 64
     assert "hello.py" in final["generated_files"]
-    assert final["verification_report"]["passed"] is True
     assert final["review_report"]["verdict"] == "approve"
 
 
-def test_coder_cannot_bypass_verification(tmp_path: Path) -> None:
-    """Compiled graph returns coder to dispatcher; verify follows dispatch."""
+def test_coder_cannot_bypass_reviewer(tmp_path: Path) -> None:
+    """Compiled graph sends coder through syntax/integration before review."""
     graph = _graph(tmp_path)
     drawable = graph.get_graph()
     edge_pairs = {(edge.source, edge.target) for edge in drawable.edges}
-    assert ("coder", "dispatcher") in edge_pairs
-    assert ("coder", "verify") not in edge_pairs
+    assert ("coder", "syntax_check") in edge_pairs
+    assert ("coder", "dispatcher") not in edge_pairs
     assert ("coder", "reviewer") not in edge_pairs
+    assert ("syntax_check", "integration_check") in edge_pairs
+    assert ("syntax_check", "dispatcher") in edge_pairs
+    assert ("integration_check", "dispatcher") in edge_pairs
     assert ("planner", "dispatcher") in edge_pairs or any(
         edge.source == "planner" for edge in drawable.edges
     )
-    assert ("verify", "reviewer") in edge_pairs
-    assert ("verify", "coder_human_gate") not in edge_pairs
+    assert ("reviewer", "reviewer_human_gate") in edge_pairs
     assert ("coder_human_gate", "reviewer") not in edge_pairs
 
 

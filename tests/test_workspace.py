@@ -25,7 +25,7 @@ def test_workspace_creation(tmp_path: Path) -> None:
     workflow_id, root = create_workspace(base_dir=tmp_path)
     assert root.is_dir()
     assert workflow_id in str(root)
-    for name in ("candidate", "snapshots", "reports", "final"):
+    for name in ("candidate", "snapshots", "final"):
         assert (root / name).is_dir()
 
 
@@ -42,6 +42,10 @@ def test_initialize_initial_state_values(tmp_path: Path) -> None:
     assert update["feedback_history"] == []
     assert update["errors"] == []
     assert update["generated_files"] == []
+    assert update["syntax_check_passed"] is False
+    assert update["syntax_feedback"] == []
+    assert update["integration_check_passed"] is False
+    assert update["integration_feedback"] == []
     assert update["workflow_id"] == "init-state-1"
     assert Path(update["workspace_path"]).is_dir()
 
