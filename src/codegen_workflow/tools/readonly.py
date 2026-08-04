@@ -6,7 +6,6 @@ absent so the reviewer cannot modify generated project files.
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 from langchain_core.tools import StructuredTool
@@ -20,7 +19,6 @@ READ_ONLY_TOOL_NAMES = frozenset(
         "read_file",
         "search_files",
         "get_file_hash",
-        "read_verification_report",
     }
 )
 
@@ -38,19 +36,12 @@ class ReadOnlyWorkspaceTools:
 
     Args:
         root: Candidate project root for safe path resolution.
-        verification_report: Verification report dict surfaced via tool.
     """
 
-    def __init__(
-        self,
-        root: Any,
-        *,
-        verification_report: dict[str, Any] | None = None,
-    ) -> None:
+    def __init__(self, root: Any) -> None:
         # Reuse path safety from WorkspaceFileTools without exposing writers
         # through this facade's LangChain tool list.
         self._fs = WorkspaceFileTools(root)
-        self.verification_report = dict(verification_report or {})
         self.reviewed_files: list[str] = []
 
     @property
@@ -78,10 +69,6 @@ class ReadOnlyWorkspaceTools:
         """Return the SHA-256 digest of a workspace file."""
         return self._fs.get_file_hash(path)
 
-    def read_verification_report(self) -> str:
-        """Return the verification report as formatted JSON text."""
-        return json.dumps(self.verification_report, indent=2, sort_keys=True)
-
     def as_langchain_tools(self) -> list[StructuredTool]:
         """Expose only read-only operations as LangChain tools."""
         return [
@@ -104,11 +91,6 @@ class ReadOnlyWorkspaceTools:
                 name="get_file_hash",
                 description="Return the SHA-256 hash of a workspace file.",
                 func=self.get_file_hash,
-            ),
-            StructuredTool.from_function(
-                name="read_verification_report",
-                description="Read the automated verification report for this iteration.",
-                func=self.read_verification_report,
             ),
         ]
 
@@ -136,7 +118,6 @@ class ReadOnlyWorkspaceTools:
             "read_file": lambda: self.read_file(**arguments),
             "search_files": lambda: self.search_files(**arguments),
             "get_file_hash": lambda: self.get_file_hash(**arguments),
-            "read_verification_report": lambda: self.read_verification_report(),
         }
         if name not in mapping:
             raise ValueError(f"unknown tool: {name}")

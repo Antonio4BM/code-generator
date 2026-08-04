@@ -10,7 +10,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from codegen_workflow.api.app import create_app
 from codegen_workflow.api.config import APISettings
 from codegen_workflow.graph import build_graph
-from tests.api.conftest import mock_coder, mock_planner, mock_reviewer, mock_verify
+from tests.api.conftest import mock_coder, mock_planner, mock_reviewer
 
 
 def test_run_ticket_success(client: TestClient) -> None:
@@ -92,7 +92,6 @@ def test_ticket_mapped_to_user_request(
         planner=capturing_planner,
         coder=mock_coder,
         reviewer=mock_reviewer,
-        verify=mock_verify,
         workspace_base_dir=workspace_root,
     )
     app = create_app(settings=api_settings, graph=graph)
@@ -130,7 +129,8 @@ def test_response_when_human_gate_interrupts(client: TestClient) -> None:
     body = client.post("/run-ticket", json={"ticket": "Build a hello CLI"}).json()
     assert body["status"] == "awaiting_reviewer_approval"
     assert body["interrupt"]["gate"] == "reviewer"
-    assert "verification_report" in body["interrupt"]
+    assert "plan_diff" in body["interrupt"]
+    assert "review_report" in body["interrupt"]
     assert "review_report" in body["interrupt"] or "reviewer_verdict" in body["interrupt"]
 
 
@@ -145,7 +145,6 @@ def test_response_when_workflow_completes(
         planner=mock_planner,
         coder=mock_coder,
         reviewer=mock_reviewer,
-        verify=mock_verify,
         workspace_base_dir=workspace_root,
     )
     app = create_app(settings=api_settings, graph=graph)
@@ -174,7 +173,6 @@ def test_max_iterations_reached_response(
         planner=mock_planner,
         coder=mock_coder,
         reviewer=mock_reviewer,
-        verify=mock_verify,
         workspace_base_dir=workspace_root,
     )
     app = create_app(settings=api_settings, graph=graph)
@@ -221,7 +219,6 @@ def test_handlers_do_not_invoke_agent_nodes_directly(
         planner=planner,
         coder=coder,
         reviewer=reviewer,
-        verify=mock_verify,
         workspace_base_dir=workspace_root,
     )
     # Spies on graph.invoke — handlers must call this

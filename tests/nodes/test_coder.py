@@ -240,13 +240,12 @@ def test_create_files_from_empty_workspace(workspace: tuple[str, Path]) -> None:
             "workspace_path": str(root),
             "iteration": 0,
             "feedback_history": [],
-            "verification_report": {},
             "review_report": {},
             "max_iterations": 4,
         },
         llm=llm,
     )
-    assert result["status"] == "verifying"
+    assert result["status"] == "reviewing"
     assert result["iteration"] == 1
     assert "README.md" in result["generated_files"]
     assert "src/demo_app/main.py" in result["generated_files"]
@@ -451,7 +450,6 @@ def test_process_human_feedback(workspace: tuple[str, Path]) -> None:
                     "feedback": "Document the --verbose flag.",
                 }
             ],
-            "verification_report": {"passed": True},
             "review_report": {},
         },
         llm=llm,
@@ -466,7 +464,6 @@ def test_process_reviewer_findings(workspace: tuple[str, Path]) -> None:
     findings = extract_findings(
         {
             "feedback_history": [],
-            "verification_report": {"passed": True},
             "review_report": {
                 "findings": [
                     {
@@ -530,7 +527,6 @@ def test_process_reviewer_findings(workspace: tuple[str, Path]) -> None:
             "iteration": 1,
             "max_iterations": 4,
             "feedback_history": [],
-            "verification_report": {"passed": True},
             "review_report": {
                 "findings": [
                     {
@@ -545,26 +541,22 @@ def test_process_reviewer_findings(workspace: tuple[str, Path]) -> None:
     assert "REV-1" in result["coder_result"]["feedback_resolutions"]
 
 
-def test_process_verification_failures(workspace: tuple[str, Path]) -> None:
-    """Failed verification commands become findings for the coder."""
+def test_process_review_findings(workspace: tuple[str, Path]) -> None:
+    """Reviewer findings become actionable items for the coder."""
     findings = extract_findings(
         {
             "feedback_history": [],
-            "review_report": {},
-            "verification_report": {
-                "passed": False,
-                "overall_status": "failed",
-                "commands": [
+            "review_report": {
+                "findings": [
                     {
-                        "name": "pytest",
-                        "exit_code": 1,
-                        "stderr": "AssertionError: expected 0",
+                        "finding_id": "REVIEW_SYNTAX",
+                        "description": "SyntaxError in app.py line 12",
                     }
-                ],
+                ]
             },
         }
     )
-    assert findings[0][0] == "verification_pytest"
+    assert findings[0][0] == "REVIEW_SYNTAX"
 
     _, root = workspace
     for message in _full_generation_script()[:-1]:
@@ -597,14 +589,14 @@ def test_process_verification_failures(workspace: tuple[str, Path]) -> None:
                     _tool_call(
                         "resolve_feedback",
                         {
-                            "finding_id": "verification_pytest",
-                            "resolution": "Corrected assertions to expect 0.",
+                            "finding_id": "REVIEW_SYNTAX",
+                            "resolution": "Fixed syntax error in app.py.",
                         },
                         "v2",
                     )
                 ],
             ),
-            AIMessage(content="Fixed failing tests."),
+            AIMessage(content="Fixed review findings."),
         ]
     )
     result = coder_node(
@@ -615,22 +607,18 @@ def test_process_verification_failures(workspace: tuple[str, Path]) -> None:
             "iteration": 1,
             "max_iterations": 4,
             "feedback_history": [],
-            "review_report": {},
-            "verification_report": {
-                "passed": False,
-                "overall_status": "failed",
-                "commands": [
+            "review_report": {
+                "findings": [
                     {
-                        "name": "pytest",
-                        "exit_code": 1,
-                        "stderr": "AssertionError: expected 0",
+                        "finding_id": "REVIEW_SYNTAX",
+                        "description": "SyntaxError in app.py line 12",
                     }
-                ],
+                ]
             },
         },
         llm=llm,
     )
-    assert "verification_pytest" in result["coder_result"]["feedback_resolutions"]
+    assert "REVIEW_SYNTAX" in result["coder_result"]["feedback_resolutions"]
 
 
 def test_maintain_file_hashes(workspace: tuple[str, Path]) -> None:

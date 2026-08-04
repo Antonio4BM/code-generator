@@ -224,11 +224,7 @@ def _base_state(root: Path, plan: dict[str, Any], **overrides: Any) -> dict[str,
         "plan": plan,
         "workspace_path": str(root),
         "generated_files": [item["path"] for item in plan["file_manifest"]],
-        "verification_report": {
-            "passed": True,
-            "overall_status": "passed",
-            "commands": [{"name": "pytest", "exit_code": 0, "stderr": ""}],
-        },
+        "plan_diff": {},
         "coder_result": {
             "summary": "generated",
             "created_files": [item["path"] for item in plan["file_manifest"]],
@@ -421,8 +417,8 @@ def test_minor_documentation_defect(workspace: tuple[str, Path]) -> None:
     assert result["review_report"]["findings"][0]["severity"] == "minor"
 
 
-def test_verification_failure(workspace: tuple[str, Path]) -> None:
-    """Failed verification cannot yield approve."""
+def test_plan_diff_failure(workspace: tuple[str, Path]) -> None:
+    """Failed plan-diff structural checks cannot yield approve."""
     _, root = workspace
     _seed_complete_project(root / "candidate")
     plan = _valid_plan_dict()
@@ -438,22 +434,16 @@ def test_verification_failure(workspace: tuple[str, Path]) -> None:
     state = _base_state(
         root,
         plan,
-        verification_report={
-            "passed": False,
-            "overall_status": "failed",
-            "commands": [
-                {
-                    "name": "pytest",
-                    "exit_code": 1,
-                    "stderr": "AssertionError",
-                }
-            ],
+        plan_diff={
+            "added": ["src/demo_app/auth.py"],
+            "removed": [],
+            "retained": ["src/demo_app/main.py"],
         },
     )
     result = reviewer_node(state, llm=ScriptedReviewerLLM(report))
     assert result["review_report"]["verdict"] == "request_changes"
     assert any(
-        finding["finding_id"] == "VERIFICATION_FAILED"
+        finding["finding_id"] == "PLAN_DIFF_FAILED"
         for finding in result["review_report"]["findings"]
     )
 
@@ -590,7 +580,6 @@ def test_no_write_tools_exposed(workspace: tuple[str, Path]) -> None:
     _, root = workspace
     tools = ReadOnlyWorkspaceTools(
         root / "candidate",
-        verification_report={"passed": True},
     )
     names = set(tools.tool_names())
     assert names == set(READ_ONLY_TOOL_NAMES)
@@ -649,7 +638,6 @@ def test_missing_workspace_raises(tmp_path: Path) -> None:
                 "user_request": "x",
                 "plan": _valid_plan_dict(),
                 "generated_files": [],
-                "verification_report": {},
                 "coder_result": {},
             },
             llm=ScriptedReviewerLLM(

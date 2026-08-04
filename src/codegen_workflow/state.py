@@ -12,9 +12,13 @@ State invariants:
 - Agent nodes return partial state updates only.
 - ``plan`` is always the authoritative complete project plan.
 - ``previous_plan`` / ``plan_diff`` describe the latest planner revision
-  and stay available through verification; a new ``change_request``
+  and stay available through review; a new ``change_request``
   clears stale revision fields before the next planner revision.
 - ``current_task`` is set by the dispatcher for the active coder call.
+- ``syntax_check_passed`` / ``integration_check_passed`` flag whether
+  the latest deterministic check stages succeeded.
+- ``syntax_feedback`` / ``integration_feedback`` carry repair hints back
+  to the dispatcher when a check fails.
 """
 
 from __future__ import annotations
@@ -44,7 +48,12 @@ class WorkflowState(TypedDict, total=False):
         generated_files: Relative paths of files written by the coder.
         file_hashes: SHA-256 hashes keyed by generated file path.
         coder_result: Structured summary from the latest coder iteration.
-        verification_report: Structured report from deterministic checks.
+        syntax_check_passed: Whether the latest syntax check succeeded.
+        syntax_feedback: Repair hints when syntax checking fails.
+        integration_check_passed: Whether the latest integration check
+            succeeded.
+        integration_feedback: Repair hints when integration checking
+            fails.
         review_report: Structured report from the reviewer agent.
         feedback_history: Append-only log of human gate decisions.
         coder_human_decision: Latest decision from the coder human gate.
@@ -74,7 +83,10 @@ class WorkflowState(TypedDict, total=False):
     generated_files: list[str]
     file_hashes: dict[str, str]
     coder_result: dict[str, Any]
-    verification_report: dict[str, Any]
+    syntax_check_passed: bool
+    syntax_feedback: list[str]
+    integration_check_passed: bool
+    integration_feedback: list[str]
     review_report: dict[str, Any]
     feedback_history: list[dict[str, Any]]
     coder_human_decision: dict[str, Any]

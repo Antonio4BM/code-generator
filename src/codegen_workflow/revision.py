@@ -111,3 +111,53 @@ def plan_diff_payload(
         Dictionary suitable for ``WorkflowState["plan_diff"]``.
     """
     return compare_manifests(previous_plan, revised_plan).model_dump()
+
+
+def evaluate_manifest_revision(
+    workspace_files: set[str],
+    plan_diff: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Evaluate added/removed manifest compliance for a plan revision.
+
+    Args:
+        workspace_files: Relative file paths currently under candidate/.
+        plan_diff: Deterministic manifest diff from the planner revision.
+
+    Returns:
+        Structured ``manifest_revision`` report fragment, or ``None`` when
+        no add/remove structural revision applies.
+    """
+    diff = plan_diff or {}
+    expected_added = [
+        str(path).replace("\\", "/")
+        for path in (diff.get("added") or [])
+        if str(path).strip()
+        and not str(path).rstrip("/").endswith(".")
+        and not str(path).endswith("/")
+    ]
+    expected_removed = [
+        str(path).replace("\\", "/")
+        for path in (diff.get("removed") or [])
+        if str(path).strip() and not str(path).endswith("/")
+    ]
+    if not expected_added and not expected_removed:
+        return None
+
+    successfully_added = sorted(
+        path for path in expected_added if path in workspace_files
+    )
+    missing_added = sorted(path for path in expected_added if path not in workspace_files)
+    successfully_removed = sorted(
+        path for path in expected_removed if path not in workspace_files
+    )
+    still_present = sorted(
+        path for path in expected_removed if path in workspace_files
+    )
+    return {
+        "expected_added": sorted(expected_added),
+        "successfully_added": successfully_added,
+        "missing_added": missing_added,
+        "expected_removed": sorted(expected_removed),
+        "successfully_removed": successfully_removed,
+        "still_present": still_present,
+    }

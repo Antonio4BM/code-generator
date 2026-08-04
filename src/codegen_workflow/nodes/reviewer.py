@@ -1,9 +1,9 @@
 """Reviewer agent node for read-only evaluation of generated projects.
 
 Inspects candidate files against the user request, approved plan,
-acceptance criteria, verification report, previous findings, and coder
-resolution claims. Never modifies generated files and never selects the
-next graph edge.
+acceptance criteria, plan-diff structural changes, previous findings,
+and coder resolution claims. Never modifies generated files and never
+selects the next graph edge.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from pydantic import ValidationError
 
+from codegen_workflow.revision import evaluate_manifest_revision
 from codegen_workflow.schemas.plan import ProjectPlan
 from codegen_workflow.schemas.review import ReviewFinding, ReviewReport, ReviewVerdict
 from codegen_workflow.state import WorkflowState
@@ -40,26 +41,31 @@ Evaluate the candidate project against:
 2. The approved project plan.
 3. Every planner acceptance criterion (report each as true/false).
 4. The generated file manifest.
-5. Automated verification results.
-6. Previous review findings.
-7. Coder feedback-resolution claims (treat unverified claims as defects).
+5. Plan-diff structural changes (added files must exist; removed files
+   must be gone) when a revision diff is present.
+6. File syntax and obvious runtime/import defects in reviewed sources.
+7. Previous review findings.
+8. Coder feedback-resolution claims (treat unverified claims as defects).
 
 Review process:
-1. Read the plan and verification report.
+1. Read the plan and any plan_diff / manifest-revision results.
 2. Inspect every required manifest file.
 3. Evaluate every acceptance criterion separately.
-4. Verify claimed feedback resolutions against the code.
-5. Identify correctness defects.
-6. Identify security risks (hardcoded secrets, unsafe defaults, etc.).
-7. Evaluate test quality, not only quantity.
-8. Detect missing or incomplete documentation.
-9. Produce a structured ReviewReport.
+4. Spot-check syntax and consistency across entrypoints and UI/API wiring.
+5. Verify claimed feedback resolutions against the code.
+6. Identify correctness defects.
+7. Identify security risks (hardcoded secrets, unsafe defaults, etc.).
+8. Evaluate test quality, not only quantity.
+9. Detect missing or incomplete documentation.
+10. Produce a structured ReviewReport.
 
 Verdict rules:
-- approve: only when there are no blocking or major findings, automated
-  checks pass, every mandatory acceptance criterion passes, and every
-  mandatory manifest file exists.
-- request_changes: plan remains valid but implementation must change.
+- approve: only when there are no blocking or major findings, every
+  mandatory acceptance criterion passes, every mandatory manifest file
+  exists, and plan-diff structural checks pass when applicable.
+- request_changes: plan remains valid but implementation must change
+  (including syntax or plan-diff structural issues). Prefer this verdict
+  so the dispatcher can re-run the coder.
 - replan: approved architecture/task decomposition is insufficient or
   contradictory.
 
@@ -138,13 +144,22 @@ def check_manifest_results(
     }
 
 
-def verification_passed(verification_report: dict[str, Any] | None) -> bool:
-    """Return whether the automated verification report indicates success."""
-    if not verification_report:
-        return False
-    if verification_report.get("passed") is True:
+def plan_diff_passed(manifest_revision: dict[str, Any] | None) -> bool:
+    """Return whether plan-diff structural checks passed.
+
+    Args:
+        manifest_revision: Result of :func:`evaluate_manifest_revision`,
+            or ``None`` when no structural revision applies.
+
+    Returns:
+        True when there is no revision check, or when all added files
+        exist and all removed files are absent.
+    """
+    if not manifest_revision:
         return True
-    return str(verification_report.get("overall_status") or "").lower() == "passed"
+    return not (
+        manifest_revision.get("missing_added") or manifest_revision.get("still_present")
+    )
 
 
 def build_reviewer_prompt(
@@ -152,11 +167,12 @@ def build_reviewer_prompt(
     user_request: str,
     plan: ProjectPlan,
     generated_files: list[str],
-    verification_report: dict[str, Any],
     coder_result: dict[str, Any],
     previous_review_report: dict[str, Any] | None,
     acceptance_criteria: dict[str, str],
     manifest_results: dict[str, bool],
+    plan_diff: dict[str, Any] | None = None,
+    manifest_revision: dict[str, Any] | None = None,
 ) -> str:
     """Build the human prompt for the reviewer model."""
     previous = previous_review_report or {}
@@ -168,17 +184,20 @@ def build_reviewer_prompt(
             + ("\n".join(f"- {path}" for path in generated_files) or "None."),
             "## Deterministic manifest existence\n"
             + json.dumps(manifest_results, indent=2, sort_keys=True),
+            "## Plan diff (structural revision)\n"
+            + json.dumps(plan_diff or {}, indent=2, sort_keys=True),
+            "## Plan-diff evaluation\n"
+            + json.dumps(manifest_revision or {}, indent=2, sort_keys=True),
             "## Acceptance criteria to evaluate\n"
             + json.dumps(acceptance_criteria, indent=2, sort_keys=True),
-            "## Verification report\n"
-            + json.dumps(verification_report or {}, indent=2, sort_keys=True),
             "## Coder result (including feedback_resolutions)\n"
             + json.dumps(coder_result or {}, indent=2, sort_keys=True),
             "## Previous review report\n"
             + json.dumps(previous, indent=2, sort_keys=True),
             "Use read-only tools to inspect the candidate files, then produce "
             "a complete ReviewReport. Every acceptance criterion id listed "
-            "above must appear in acceptance_criteria_results.",
+            "above must appear in acceptance_criteria_results. Treat failed "
+            "plan-diff structural checks as blocking defects.",
         ]
     )
 
@@ -287,7 +306,8 @@ def enforce_review_invariants(
     *,
     acceptance_criteria: dict[str, str],
     manifest_results: dict[str, bool],
-    verification_ok: bool,
+    plan_diff_ok: bool,
+    manifest_revision: dict[str, Any] | None,
     reviewed_files: list[str],
 ) -> ReviewReport:
     """Apply deterministic approve gates and fill missing criterion keys.
@@ -310,18 +330,29 @@ def enforce_review_invariants(
     findings = list(report.findings)
     finding_ids = {finding.finding_id for finding in findings}
 
-    if not verification_ok and "VERIFICATION_FAILED" not in finding_ids:
+    if not plan_diff_ok and "PLAN_DIFF_FAILED" not in finding_ids:
+        revision = manifest_revision or {}
+        missing = list(revision.get("missing_added") or [])
+        still_present = list(revision.get("still_present") or [])
+        parts: list[str] = []
+        if missing:
+            parts.append("missing added files: " + ", ".join(missing))
+        if still_present:
+            parts.append("removed files still present: " + ", ".join(still_present))
         findings.append(
             ReviewFinding(
-                finding_id="VERIFICATION_FAILED",
+                finding_id="PLAN_DIFF_FAILED",
                 severity="blocking",
-                category="testing",
-                file=None,
+                category="requirements",
+                file=missing[0] if missing else (still_present[0] if still_present else None),
                 line=None,
-                description="Automated verification did not pass for this candidate.",
-                evidence=f"verification_passed={verification_ok}",
+                description=(
+                    "Plan-diff structural checks failed for this candidate revision."
+                ),
+                evidence="; ".join(parts) or "plan_diff structural mismatch",
                 recommendation=(
-                    "Fix the failing verification commands and re-run until they pass."
+                    "Create every added manifest path and delete every removed "
+                    "path from the plan_diff, then re-run the coder."
                 ),
             )
         )
@@ -351,7 +382,7 @@ def enforce_review_invariants(
         if (
             has_blocking
             or has_major
-            or not verification_ok
+            or not plan_diff_ok
             or not all_criteria_pass
             or not all_manifest_present
         ):
@@ -427,8 +458,8 @@ def reviewer_node(
             "status": "awaiting_reviewer_approval",
         }
 
-    verification_report = dict(state.get("verification_report") or {})
     coder_result = dict(state.get("coder_result") or {})
+    plan_diff = dict(state.get("plan_diff") or {})
     previous_raw = state.get("previous_review_report")
     if previous_raw is None:
         previous_raw = state.get("review_report") or {}
@@ -440,13 +471,12 @@ def reviewer_node(
     generated_files = list(state.get("generated_files") or [])
     user_request = str(state.get("user_request") or plan.objective)
 
-    tools = ReadOnlyWorkspaceTools(
-        candidate_dir(workspace_path),
-        verification_report=verification_report,
-    )
+    tools = ReadOnlyWorkspaceTools(candidate_dir(workspace_path))
     acceptance_criteria = collect_acceptance_criteria(plan)
     manifest_results = check_manifest_results(tools, plan)
-    verification_ok = verification_passed(verification_report)
+    workspace_files = set(tools.list_files())
+    manifest_revision = evaluate_manifest_revision(workspace_files, plan_diff)
+    plan_diff_ok = plan_diff_passed(manifest_revision)
 
     messages: list[Any] = [
         SystemMessage(content=SYSTEM_PROMPT),
@@ -455,13 +485,14 @@ def reviewer_node(
                 user_request=user_request,
                 plan=plan,
                 generated_files=generated_files,
-                verification_report=verification_report,
                 coder_result=coder_result,
                 previous_review_report=(
                     previous_review_report if previous_review_report else None
                 ),
                 acceptance_criteria=acceptance_criteria,
                 manifest_results=manifest_results,
+                plan_diff=plan_diff,
+                manifest_revision=manifest_revision,
             )
         ),
     ]
@@ -520,7 +551,8 @@ def reviewer_node(
         report,
         acceptance_criteria=acceptance_criteria,
         manifest_results=manifest_results,
-        verification_ok=verification_ok,
+        plan_diff_ok=plan_diff_ok,
+        manifest_revision=manifest_revision,
         reviewed_files=list(tools.reviewed_files) or generated_files,
     )
 
@@ -539,7 +571,7 @@ __all__ = [
     "collect_acceptance_criteria",
     "create_reviewer_llm",
     "enforce_review_invariants",
+    "plan_diff_passed",
     "reviewer_node",
     "run_readonly_tool_loop",
-    "verification_passed",
 ]

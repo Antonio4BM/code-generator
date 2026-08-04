@@ -12,7 +12,7 @@ from codegen_workflow.api.config import APISettings
 from codegen_workflow.api.logging_config import redact_secrets
 from codegen_workflow.api.service import WorkflowService
 from codegen_workflow.graph import build_graph
-from tests.api.conftest import mock_coder, mock_planner, mock_reviewer, mock_verify
+from tests.api.conftest import mock_coder, mock_planner, mock_reviewer
 
 
 def test_liveness_endpoint(client: TestClient) -> None:
@@ -68,7 +68,6 @@ def test_unexpected_exception_sanitization(
         planner=mock_planner,
         coder=mock_coder,
         reviewer=mock_reviewer,
-        verify=mock_verify,
         workspace_base_dir=workspace_root,
     )
     service = WorkflowService(graph, api_settings, checkpointer=InMemorySaver())
@@ -101,7 +100,6 @@ def test_model_timeout_mapping(
         planner=mock_planner,
         coder=mock_coder,
         reviewer=mock_reviewer,
-        verify=mock_verify,
         workspace_base_dir=workspace_root,
     )
     settings = APISettings(
@@ -164,7 +162,7 @@ def test_failure_mappings_via_status(
     api_settings: APISettings,
     workspace_root,
 ) -> None:
-    """Coder, verification, reviewer, and packaging failures map cleanly."""
+    """Coder, reviewer, and packaging failures map cleanly."""
 
     class FakeService(WorkflowService):
         async def start_ticket(self, ticket, max_iterations=None):  # type: ignore[override]
@@ -186,12 +184,10 @@ def test_failure_mappings_via_status(
         planner=mock_planner,
         coder=mock_coder,
         reviewer=mock_reviewer,
-        verify=mock_verify,
         workspace_base_dir=workspace_root,
     )
     for status_name in (
         "coder_failed",
-        "verification_failed",
         "reviewer_failed",
         "packaging_failed",
     ):

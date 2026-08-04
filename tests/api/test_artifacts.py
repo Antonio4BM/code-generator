@@ -13,7 +13,7 @@ from codegen_workflow.api.service import WorkflowService
 from codegen_workflow.graph import build_graph
 from langgraph.checkpoint.memory import InMemorySaver
 
-from tests.api.conftest import mock_coder, mock_planner, mock_reviewer, mock_verify
+from tests.api.conftest import mock_coder, mock_planner, mock_reviewer
 
 
 def _complete(client: TestClient) -> str:
@@ -56,7 +56,6 @@ def test_artifact_path_containment_enforcement(
         planner=mock_planner,
         coder=mock_coder,
         reviewer=mock_reviewer,
-        verify=mock_verify,
         workspace_base_dir=workspace_root,
     )
     app = create_app(settings=api_settings, graph=graph)

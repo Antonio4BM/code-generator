@@ -149,14 +149,14 @@ def _append_terminal_error(
 
 
 def coder_human_gate(state: WorkflowState) -> dict[str, Any]:
-    """Pause for human approval after coder verification.
+    """Pause for human approval after coding (legacy helper gate).
 
     Surfaces the user request, plan, file tree, coder summary,
-    verification report, iteration, and optional snapshot diff. Appends
-    the human response to ``feedback_history``.
+    iteration, and optional snapshot diff. Appends the human response
+    to ``feedback_history``.
 
     Args:
-        state: Workflow state after the verification node.
+        state: Workflow state after a coder pass.
 
     Returns:
         State update with ``coder_human_decision``, feedback history, and
@@ -173,7 +173,7 @@ def coder_human_gate(state: WorkflowState) -> dict[str, Any]:
         "plan": state.get("plan") or {},
         "generated_file_tree": _file_tree(workspace_path),
         "coder_summary": (state.get("coder_result") or {}).get("summary"),
-        "verification_report": state.get("verification_report") or {},
+        "plan_diff": state.get("plan_diff") or {},
         "iteration": iteration,
         "diff_from_previous_snapshot": _diff_from_previous_snapshot(
             workspace_path,
@@ -231,9 +231,9 @@ def reviewer_human_gate(state: WorkflowState) -> dict[str, Any]:
     """Pause for human approval after automated review.
 
     This is the sole human gate. Surfaces the user request, plan, file
-    tree, coder summary, verification report, reviewer verdict,
-    acceptance-criteria results, findings, residual risks, iteration,
-    and optional snapshot diff. Approving packages the download ZIP.
+    tree, coder summary, plan_diff, reviewer verdict, acceptance-criteria
+    results, findings, residual risks, iteration, and optional snapshot
+    diff. Approving packages the download ZIP.
 
     Args:
         state: Workflow state after the reviewer node.
@@ -254,7 +254,7 @@ def reviewer_human_gate(state: WorkflowState) -> dict[str, Any]:
         "plan": state.get("plan") or {},
         "generated_file_tree": _file_tree(workspace_path),
         "coder_summary": (state.get("coder_result") or {}).get("summary"),
-        "verification_report": state.get("verification_report") or {},
+        "plan_diff": state.get("plan_diff") or {},
         "review_report": review_report,
         "reviewer_verdict": review_report.get("verdict"),
         "acceptance_criteria_results": review_report.get(

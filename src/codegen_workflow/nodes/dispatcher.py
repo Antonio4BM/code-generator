@@ -183,6 +183,82 @@ def _start_dispatch(tasks: list[ImplementationTask]) -> dict[str, Any]:
     }
 
 
+def _retry_current_task(state: WorkflowState, *, reason: str) -> dict[str, Any]:
+    """Keep the active task assigned after a failed check stage.
+
+    Args:
+        state: Workflow state after syntax or integration failure.
+        reason: Human-readable reason recorded for debugging.
+
+    Returns:
+        Partial state update that re-enters coding for ``current_task``.
+    """
+    syntax_feedback = [
+        str(item) for item in (state.get("syntax_feedback") or []) if str(item).strip()
+    ]
+    integration_feedback = [
+        str(item)
+        for item in (state.get("integration_feedback") or [])
+        if str(item).strip()
+    ]
+    current = dict(state.get("current_task") or {})
+    prompt_hints: list[str] = []
+    if syntax_feedback:
+        prompt_hints.append(
+            "Syntax check failed. Fix these issues before continuing:\n"
+            + "\n".join(f"- {item}" for item in syntax_feedback)
+        )
+    if integration_feedback:
+        prompt_hints.append(
+            "Integration check failed. Fix these issues before continuing:\n"
+            + "\n".join(f"- {item}" for item in integration_feedback)
+        )
+    if prompt_hints:
+        # Enrich the dispatcher-assigned task so the coder prompt includes
+        # deterministic check feedback on the next attempt.
+        existing = str(current.get("description") or "").rstrip()
+        hint_block = "\n\n".join(prompt_hints)
+        current["description"] = (
+            f"{existing}\n\n{hint_block}".strip() if existing else hint_block
+        )
+        criteria = [
+            str(item) for item in (current.get("acceptance_criteria") or []) if str(item)
+        ]
+        for item in syntax_feedback + integration_feedback:
+            if item not in criteria:
+                criteria.append(item)
+        if criteria:
+            current["acceptance_criteria"] = criteria
+
+    iteration = int(state.get("iteration") or 0) + 1
+    return {
+        "dispatch_phase": DISPATCH_PHASE_RUNNING,
+        "current_task": current,
+        "pending_tasks": [
+            dict(item)
+            for item in (state.get("pending_tasks") or [])
+            if isinstance(item, dict)
+        ],
+        "completed_tasks": [str(item) for item in (state.get("completed_tasks") or [])],
+        "task_results": [
+            dict(item)
+            for item in (state.get("task_results") or [])
+            if isinstance(item, dict)
+        ],
+        "iteration": iteration,
+        "status": "coding",
+        "errors": [
+            {
+                "type": reason,
+                "message": (
+                    "; ".join(syntax_feedback + integration_feedback)
+                    or f"retrying current task after {reason}"
+                ),
+            }
+        ],
+    }
+
+
 def _advance_dispatch(state: WorkflowState) -> dict[str, Any]:
     """Record the finished coder task and assign the next one.
 
@@ -190,7 +266,7 @@ def _advance_dispatch(state: WorkflowState) -> dict[str, Any]:
         state: Workflow state after a coder attempt.
 
     Returns:
-        Partial state update for the next coder call or verification.
+        Partial state update for the next coder call or review.
     """
     current = dict(state.get("current_task") or {})
     pending = [
@@ -220,6 +296,10 @@ def _advance_dispatch(state: WorkflowState) -> dict[str, Any]:
             "pending_tasks": rest,
             "completed_tasks": completed,
             "task_results": task_results,
+            "syntax_check_passed": False,
+            "syntax_feedback": [],
+            "integration_check_passed": False,
+            "integration_feedback": [],
             "status": "coding",
         }
 
@@ -233,8 +313,12 @@ def _advance_dispatch(state: WorkflowState) -> dict[str, Any]:
         "coder_result": _aggregate_coder_result(task_results),
         "generated_files": list(state.get("generated_files") or []),
         "file_hashes": dict(state.get("file_hashes") or {}),
+        "syntax_check_passed": bool(state.get("syntax_check_passed")),
+        "syntax_feedback": [],
+        "integration_check_passed": bool(state.get("integration_check_passed")),
+        "integration_feedback": [],
         "iteration": iteration,
-        "status": "verifying",
+        "status": "reviewing",
         "errors": [],
     }
 
@@ -243,8 +327,11 @@ def dispatcher_node(state: WorkflowState) -> dict[str, Any]:
     """Assign planner tasks to the coder one at a time.
 
     On the first visit after planning, initializes the task queue. On
-    later visits (after each coder call), marks the finished task and
-    either dispatches the next task or signals verification.
+    later visits (after each coder call that passed syntax and
+    integration checks), marks the finished task and either dispatches
+    the next task or signals review. Visits after a failed syntax or
+    integration check keep the same task and enrich its description with
+    check feedback so the next coder prompt is tighter.
 
     Args:
         state: Shared workflow state containing ``plan`` and optional
@@ -267,6 +354,10 @@ def dispatcher_node(state: WorkflowState) -> dict[str, Any]:
                 "task_results": list(state.get("task_results") or []),
                 "errors": list(state.get("errors") or []),
             }
+        if status == "syntax_check_failed":
+            return _retry_current_task(state, reason="syntax_check_failed")
+        if status == "integration_check_failed":
+            return _retry_current_task(state, reason="integration_check_failed")
         return _advance_dispatch(state)
 
     if not state.get("plan"):

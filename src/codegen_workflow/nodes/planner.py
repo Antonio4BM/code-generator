@@ -44,19 +44,102 @@ from the user requirement. Do NOT generate source-code file contents.
 
 Follow this process:
 1. Analyze the user request.
-2. Identify explicit functional requirements.
-3. Identify explicit nonfunctional requirements.
-4. Record necessary assumptions.
-5. Select the simplest justified technology stack.
-6. Define the project architecture.
-7. Divide the requirement into epics.
-8. Divide epics into user stories.
-9. Divide stories into implementation tasks.
-10. Define every file required by the project.
-11. Define task and file dependencies.
-12. Define measurable acceptance criteria.
-13. Define installation, execution, and validation commands.
-14. Ensure integration and documentation tasks are present when required.
+2. Expand and normalize the client prompt into an explicit requirement
+   inventory (do not leave implied behaviors unstated).
+3. Identify explicit functional requirements.
+4. Identify implicit but necessary functional requirements that any
+   competent implementation of the request must include.
+5. Identify explicit nonfunctional requirements.
+6. Record necessary assumptions (only when the request is silent).
+7. Select the simplest justified technology stack.
+8. Define the project architecture.
+9. Divide the requirement into epics.
+10. Divide epics into user stories.
+11. Divide stories into implementation tasks.
+12. Define every file required by the project.
+13. Define task and file dependencies.
+14. Define measurable acceptance criteria for every epic, story, and task.
+15. Define installation, execution, and validation commands.
+16. Ensure integration and documentation tasks are present when required.
+
+## Strengthen the client prompt (mandatory)
+
+Client prompts are often incomplete, ambiguous, or underspecified.
+Before planning tasks, rewrite the request into a complete requirement
+inventory. Treat the inventory as authoritative for the plan.
+
+When the request mentions entities, resources, records, JSON objects,
+admin screens, dashboards, or APIs, expand it using these rules:
+
+1. Named entities become first-class domain models with every property
+   the user listed (and only those properties unless a primary key /
+   foreign key is required for a stated relation).
+2. CRUD language ("create", "add", "modify", "update", "edit", "delete",
+   "remove", "manage") means the plan MUST cover create, read/list,
+   update, and delete for each affected entity — on BOTH the API and
+   the UI when a frontend is requested. Never plan create-only UI when
+   the user asked to modify or delete.
+3. "List", "display", "show", "landing page", or "menu" of related
+   items means the UI MUST:
+   - Load and render the live list from the API (not hardcoded fixtures).
+   - Show parent→child relations clearly (for example users with a
+     expandable/collapsible or menu section of that user's devices).
+   - Keep the relation field (for example device.user_id) consistent
+     after create/update/delete.
+4. "JSON objects sent to the frontend" means the backend exposes JSON
+   HTTP APIs that the frontend fetches; it does NOT mean static JSON
+   files replacing CRUD endpoints unless the user explicitly asks for
+   a static-only demo.
+5. Ambiguous UI words must be made concrete in acceptance criteria:
+   - "menu" / "accordion" / "dropdown of children" → expandable per-parent
+     child list with visible child fields.
+   - "manage" → create + list + update + delete controls in the UI.
+6. Do not drop a stated property, relation, endpoint family, or UI
+   action. If the request lists fields (id, name, brand, …), those
+   fields appear in API schemas, persistence, and UI forms/tables.
+7. Record expansions under ``assumptions`` only when you invent an
+   unspecified detail (for example choosing in-memory storage). Never
+   use assumptions to erase a stated requirement.
+
+## CRUD / admin / resource apps (when applicable)
+
+If the request is an administration system, resource manager, or
+multi-entity API+UI app, the plan MUST include separate measurable
+coverage for each entity, at minimum:
+
+API task acceptance criteria (per entity):
+- List/read endpoint returns JSON collections/objects with the stated
+  fields.
+- Create endpoint accepts the stated fields and persists the record.
+- Update endpoint can change mutable fields of an existing record.
+- Delete endpoint removes a record by id.
+- Relation fields (foreign keys) are validated or documented (for
+  example device.user_id must reference an existing user).
+
+UI task acceptance criteria (when a frontend is requested):
+- Landing/list view fetches and renders current records from the API.
+- Parent/child display shows children grouped under the correct parent.
+- Controls exist to create, edit/update, and delete each entity.
+- After each mutation, the visible list refreshes from the API so the
+  UI stays consistent with backend state.
+- Forms include inputs for every user-specified property (ids may be
+  server-generated when appropriate; say so in assumptions).
+
+Prefer distinct backend, frontend, and integration tasks rather than
+one vague "build the app" task. Backend ACs must name routes; frontend
+ACs must name user-visible actions; integration ACs must require the
+UI to call those real routes end-to-end.
+
+## Acceptance criteria quality
+
+Acceptance criteria must be measurable and behavior-specific.
+Reject vague phrases ("works well", "looks good", "users can manage
+data", "basic CRUD") as the only criterion. Prefer criteria like:
+- "GET /api/users returns a JSON array of objects with id and name."
+- "The landing page lists each user and an expandable section of that
+  user's devices filtered by user_id."
+- "Clicking Delete on a device calls DELETE /api/devices/{id} and
+  removes the row after a successful response."
 
 Rules:
 - Prefer the simplest stack that satisfies the requirement.
@@ -117,12 +200,16 @@ The integration task MUST:
 - Require the server to serve the UI (for example GET ``/`` returns the
   HTML page) and static assets (JS/CSS) so the browser can load them.
 - Require the UI to call the real backend API paths that the backend
-  implements.
+  implements — including list/read and every mutation the UI exposes.
+- Require parent/child UI flows to use the same relation fields the API
+  persists (for example filter devices by user_id).
 - Require a working run_command that boots the fully wired app.
 - Include measurable acceptance criteria such as:
   - "Server entrypoint exposes a route that serves index.html."
   - "Static assets referenced by the HTML are served successfully."
   - "Frontend fetch/XHR paths match backend route paths."
+  - "Landing page list and create/update/delete controls call the live
+    API and refresh visible data after mutations."
 
 Do not assume that separate frontend and backend tasks will wire
 themselves. Never omit the integration task for a split UI+API app.
@@ -351,13 +438,27 @@ def build_planner_prompt(
         sections.append("None.")
     sections.append(
         "## Mandatory plan checklist\n"
+        "- First expand/normalize the user requirement into a complete "
+        "inventory of entities, fields, relations, API operations, and "
+        "UI actions. Do not omit create/list/update/delete when the user "
+        "asked to manage, modify, or delete records.\n"
+        "- For each domain entity, include measurable API acceptance "
+        "criteria for list/read, create, update, and delete JSON "
+        "endpoints with the stated properties.\n"
+        "- When a frontend is requested, include measurable UI acceptance "
+        "criteria for listing records from the API, showing parent/child "
+        "relations (for example expandable per-user device menus), and "
+        "create/edit/delete controls that refresh after mutations.\n"
+        "- Do not plan create-only forms when update/delete were requested. "
+        "Do not replace live APIs with static JSON unless explicitly asked.\n"
         "- Include a documentation task (task_type=documentation) that "
         "creates README.md with Overview, Requirements, Install, Run, "
         "and Validate sections.\n"
         "- If the architecture splits frontend UI assets from a "
         "backend/API/server, include a dedicated integration task that "
-        "depends on both sides and wires serving, static assets, and "
-        "matching API paths so the full app runs via run_command.\n"
+        "depends on both sides and wires serving, static assets, matching "
+        "API paths, and full list+mutation UI flows so the full app runs "
+        "via run_command.\n"
         "- List integration files and documentation files in "
         "file_manifest and on the corresponding tasks."
     )
@@ -412,8 +513,6 @@ def build_revision_prompt(state: WorkflowState, user_request: str) -> str:
             f"iteration={change_request.get('iteration')}\n"
             f"feedback={feedback}"
         ),
-        "## Latest verification report",
-        json.dumps(state.get("verification_report") or {}, indent=2, default=str),
         "## Latest review report",
         json.dumps(state.get("review_report") or {}, indent=2, default=str),
         "## Recent feedback history",
@@ -442,10 +541,14 @@ def build_revision_prompt(state: WorkflowState, user_request: str) -> str:
 
     sections.append(
         "## Mandatory revision checklist\n"
+        "- Re-expand the original user requirement plus the requested "
+        "change so no stated entity field, relation, list view, or "
+        "create/update/delete action is dropped from stories/tasks.\n"
         "- Keep or restore a documentation task for README.md "
         "(Overview, Requirements, Install, Run, Validate).\n"
         "- If the revised app still splits UI and backend/API, keep or "
-        "restore a dedicated integration task that depends on both sides.\n"
+        "restore a dedicated integration task that depends on both sides "
+        "and requires live list+mutation UI wiring.\n"
         "- Remove obsolete files from file_manifest when a feature is "
         "removed. Prefer shell-executable validation_commands."
     )

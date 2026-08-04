@@ -1,8 +1,8 @@
 """UUID-scoped workspace creation and layout helpers.
 
 Each workflow run owns an isolated directory under ``workspaces/`` with
-subfolders for the candidate project, snapshots, reports, and final
-packaging output. The coder may write only inside ``candidate/``.
+subfolders for the candidate project, snapshots, and final packaging
+output. The coder may write only inside ``candidate/``.
 
 When a LangGraph ``thread_id`` is supplied at compile/runtime, that value
 is reused as ``workflow_id`` so checkpoint resumption and workspace paths
@@ -27,7 +27,7 @@ from codegen_workflow.state import WorkflowState
 DEFAULT_WORKSPACES_ROOT = Path("workspaces")
 
 # Subdirectories created under every workflow workspace root.
-WORKSPACE_SUBDIRS = ("candidate", "snapshots", "reports", "final")
+WORKSPACE_SUBDIRS = ("candidate", "snapshots", "final")
 
 
 def create_workflow_id() -> str:
@@ -106,18 +106,6 @@ def snapshots_dir(workspace_path: Path | str) -> Path:
         Path to the ``snapshots`` subdirectory.
     """
     return Path(workspace_path).resolve() / "snapshots"
-
-
-def reports_dir(workspace_path: Path | str) -> Path:
-    """Return the reports directory for a workspace.
-
-    Args:
-        workspace_path: Absolute or relative workspace root.
-
-    Returns:
-        Path to the ``reports`` subdirectory.
-    """
-    return Path(workspace_path).resolve() / "reports"
 
 
 def final_dir(workspace_path: Path | str) -> Path:
@@ -241,7 +229,10 @@ def initialize_workspace_node(
         "generated_files": [],
         "file_hashes": {},
         "coder_result": {},
-        "verification_report": {},
+        "syntax_check_passed": False,
+        "syntax_feedback": [],
+        "integration_check_passed": False,
+        "integration_feedback": [],
         "review_report": {},
         "feedback_history": [],
         "coder_human_decision": {},

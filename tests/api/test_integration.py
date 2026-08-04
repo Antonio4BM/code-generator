@@ -10,7 +10,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from codegen_workflow.api.app import create_app
 from codegen_workflow.api.config import APISettings
 from codegen_workflow.graph import build_graph
-from tests.api.conftest import mock_coder, mock_planner, mock_reviewer, mock_verify
+from tests.api.conftest import mock_coder, mock_planner, mock_reviewer
 
 
 def test_happy_path_to_artifact(client: TestClient) -> None:
@@ -46,7 +46,6 @@ def test_revision_path(
         planner=mock_planner,
         coder=coder,
         reviewer=reviewer,
-        verify=mock_verify,
         workspace_base_dir=workspace_root,
     )
     app = create_app(settings=api_settings, graph=graph)

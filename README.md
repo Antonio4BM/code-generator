@@ -1,14 +1,15 @@
 # Code Generator
 
-Greenfield code-generation system that turns a free-text software ticket into a human-approved ZIP of generated project files. A LangGraph workflow sequences planner, dispatcher, coder, deterministic verification, automated review, and a human approval gate; a FastAPI adapter exposes the run over HTTP and a simple web UI.
+Greenfield code-generation system that turns a free-text software ticket into a human-approved ZIP of generated project files. A LangGraph workflow sequences planner, dispatcher, coder, automated review, and a human approval gate; a FastAPI adapter exposes the run over HTTP and a simple web UI.
 
 ## Features
 
 - Submit a natural-language ticket and start a bounded, checkpointed workflow
-- Planner → dispatcher → coder (per task) → verify → reviewer → human gate → packaging pipeline
+- Planner → dispatcher → coder (per task) → reviewer → human gate → packaging pipeline
 - Dispatcher fans each planner task to a single reusable coder node in dependency order
 - Planner plans include documentation (`README.md`) and, for UI+API apps, a dedicated integration task
 - Coder prompts are task-scoped, with extra guidance for integration wiring and documentation
+- Reviewer checks syntax, plan-diff structural changes, acceptance criteria, and code quality
 - Human decisions: `approve`, `request_changes`, `replan`, or `abort`
 - Isolated per-run workspaces under `workspaces/` and ZIP artifacts under `artifacts/`
 - HTTP API for status, redacted traces, candidate file preview, and artifact download
@@ -114,7 +115,6 @@ POST /run-ticket
   → initialize_workspace
   → planner
   → dispatcher ⇄ coder   (one coder invocation per plan task)
-  → verify
   → reviewer
   → reviewer_human_gate  ─┬─ approve → package_project → ZIP artifact
                           ├─ request_changes / replan → planner (revision)
@@ -128,8 +128,7 @@ POST /run-ticket
 | `planner` | Turns the ticket into epics, stories, tasks, file manifest, and commands |
 | `dispatcher` | Deterministic fan-out: assigns each plan task to the coder in dependency order |
 | `coder` | Single reusable LLM node; implements only the dispatcher-assigned task |
-| `verify` | Allowlisted install/syntax/validation commands in the candidate workspace |
-| `reviewer` | Automated review before the human gate |
+| `reviewer` | Automated review of syntax, plan-diff structure, acceptance criteria, and quality |
 | `reviewer_human_gate` | Sole human interrupt (`approve` / `request_changes` / `replan` / `abort`) |
 | `package_project` | Builds the downloadable ZIP after approval |
 
@@ -143,20 +142,21 @@ The graph owns orchestration and checkpointing (`InMemorySaver` by default). Age
 
 ## Recent changes
 
-- Added the `dispatcher` node between planner and coder; the graph loops `dispatcher ⇄ coder` until all tasks complete, then routes to verification.
+- Added the `dispatcher` node between planner and coder; the graph loops `dispatcher ⇄ coder` until all tasks complete, then routes to the reviewer.
 - Extended workflow state with `current_task`, `pending_tasks`, `completed_tasks`, `task_results`, and `dispatch_phase`.
 - Iteration counts one full dispatch pass (all tasks), not one increment per task.
 - Strengthened planner prompts to require documentation and FE/BE integration tasks.
 - Strengthened coder prompts for task-scoped generation, full-app wiring, and complete README documentation.
-- API traces now include a `dispatcher` milestone alongside planner/coder/verify events.
+- Structural checks run inside the reviewer.
+- API traces include dispatcher and reviewer milestones.
 
 ## Project structure
 
 ```text
 src/codegen_workflow/
   api/           # FastAPI app, routes, schemas, workflow service
-  nodes/         # planner, dispatcher, coder, verification, reviewer, human gates
-  schemas/       # plan / coder / review / verification / decision models
+  nodes/         # planner, dispatcher, coder, reviewer, human gates
+  schemas/       # plan / coder / review / decision models
   tools/         # workspace mutation and read-only helpers
   graph.py       # LangGraph assembly and routing
   routing.py     # deterministic conditional-edge helpers

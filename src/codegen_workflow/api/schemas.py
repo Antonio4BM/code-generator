@@ -9,7 +9,6 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 RunStatus = Literal[
     "planning",
     "coding",
-    "verifying",
     "awaiting_coder_approval",
     "reviewing",
     "awaiting_reviewer_approval",
@@ -18,7 +17,6 @@ RunStatus = Literal[
     "max_iterations_reached",
     "planner_failed",
     "coder_failed",
-    "verification_failed",
     "reviewer_failed",
     "packaging_failed",
     "invalid_input",
@@ -37,7 +35,6 @@ TERMINAL_FAILURE_STATUSES: frozenset[str] = frozenset(
         "max_iterations_reached",
         "planner_failed",
         "coder_failed",
-        "verification_failed",
         "reviewer_failed",
         "packaging_failed",
         "invalid_input",

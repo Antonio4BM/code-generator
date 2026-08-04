@@ -11,7 +11,7 @@ from langgraph.types import Command
 from codegen_workflow.api.app import create_app
 from codegen_workflow.api.config import APISettings
 from codegen_workflow.graph import build_graph, run_config_for_thread
-from tests.api.conftest import mock_coder, mock_planner, mock_reviewer, mock_verify
+from tests.api.conftest import mock_coder, mock_planner, mock_reviewer
 
 
 def _start(client: TestClient) -> str:
@@ -45,7 +45,6 @@ def test_human_change_request_resumption(
         planner=mock_planner,
         coder=coder,
         reviewer=mock_reviewer,
-        verify=mock_verify,
         workspace_base_dir=workspace_root,
     )
     app = create_app(settings=api_settings, graph=graph)
@@ -72,7 +71,6 @@ def test_human_replan_resumption(
         planner=planner,
         coder=mock_coder,
         reviewer=mock_reviewer,
-        verify=mock_verify,
         workspace_base_dir=workspace_root,
     )
     app = create_app(settings=api_settings, graph=graph)
@@ -162,7 +160,6 @@ def test_decision_when_no_interrupt(
         planner=failing_planner,
         coder=mock_coder,
         reviewer=mock_reviewer,
-        verify=mock_verify,
         workspace_base_dir=workspace_root,
     )
     app = create_app(settings=api_settings, graph=graph)
@@ -186,7 +183,6 @@ def test_duplicate_decision_protection(
         planner=mock_planner,
         coder=mock_coder,
         reviewer=mock_reviewer,
-        verify=mock_verify,
         workspace_base_dir=workspace_root,
     )
     app = create_app(settings=api_settings, graph=graph)
@@ -216,7 +212,6 @@ def test_resume_uses_same_thread_id(
         planner=mock_planner,
         coder=mock_coder,
         reviewer=mock_reviewer,
-        verify=mock_verify,
         workspace_base_dir=workspace_root,
     )
     app = create_app(settings=api_settings, graph=graph)
@@ -255,7 +250,6 @@ def test_handlers_do_not_duplicate_graph_routing(
         planner=mock_planner,
         coder=mock_coder,
         reviewer=mock_reviewer,
-        verify=mock_verify,
         workspace_base_dir=workspace_root,
     )
     original = graph.invoke

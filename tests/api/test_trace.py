@@ -18,7 +18,6 @@ def test_trace_retrieval(client: TestClient) -> None:
     assert "planner" in nodes
     assert "dispatcher" in nodes
     assert "coder" in nodes
-    assert "verify" in nodes
     assert any("human_gate" in node for node in nodes)
 
 
