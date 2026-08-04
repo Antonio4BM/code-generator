@@ -537,13 +537,15 @@ def test_request_changes_verdict(workspace: tuple[str, Path]) -> None:
     assert result["review_report"]["verdict"] == "request_changes"
 
 
-def test_replan_verdict(workspace: tuple[str, Path]) -> None:
-    """Replan is used when architecture/task decomposition is insufficient."""
+def test_architecture_change_uses_request_changes(
+    workspace: tuple[str, Path],
+) -> None:
+    """Architecture issues use request_changes, not a separate replan verdict."""
     _, root = workspace
     _seed_complete_project(root / "candidate")
     plan = _valid_plan_dict()
     report = ReviewReport(
-        verdict="replan",
+        verdict="request_changes",
         acceptance_criteria_results=_all_criteria_true(plan),
         manifest_results=_manifest_true(plan),
         reviewed_files=["src/demo_app/main.py"],
@@ -563,16 +565,17 @@ def test_replan_verdict(workspace: tuple[str, Path]) -> None:
                     "selects a single-process CLI without queues or tenancy boundaries."
                 ),
                 recommendation=(
-                    "Replan with an architecture that includes tenancy isolation and "
-                    "an explicit async processing component justified by the request."
+                    "Revise the plan with an architecture that includes tenancy "
+                    "isolation and an explicit async processing component justified "
+                    "by the request."
                 ),
             )
         ],
         residual_risks=["Continuing to iterate on the current plan wastes iterations."],
-        summary="Architecture is contradictory; replan required.",
+        summary="Architecture is contradictory; plan revision required.",
     )
     result = reviewer_node(_base_state(root, plan), llm=ScriptedReviewerLLM(report))
-    assert result["review_report"]["verdict"] == "replan"
+    assert result["review_report"]["verdict"] == "request_changes"
 
 
 def test_no_write_tools_exposed(workspace: tuple[str, Path]) -> None:
