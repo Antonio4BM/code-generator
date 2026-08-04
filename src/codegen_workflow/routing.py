@@ -24,7 +24,8 @@ MAX_MAX_ITERATIONS = 10
 STATUS_INVALID_INPUT = "invalid_input"
 STATUS_PLANNER_FAILED = "planner_failed"
 STATUS_CODER_FAILED = "coder_failed"
-STATUS_VERIFICATION_FAILED = "verification_failed"
+STATUS_SYNTAX_CHECK_FAILED = "syntax_check_failed"
+STATUS_INTEGRATION_CHECK_FAILED = "integration_check_failed"
 STATUS_REVIEWER_FAILED = "reviewer_failed"
 STATUS_ABORTED = "aborted"
 STATUS_MAX_ITERATIONS = "max_iterations_reached"
@@ -36,7 +37,9 @@ InitNext = Literal["planner", "__end__"]
 CoderGateNext = Literal["reviewer", "planner", "__end__"]
 ReviewerGateNext = Literal["package_project", "planner", "__end__"]
 PlannerNext = Literal["dispatcher", "__end__"]
-DispatcherNext = Literal["coder", "verify", "__end__"]
+DispatcherNext = Literal["coder", "reviewer", "__end__"]
+SyntaxCheckNext = Literal["integration_check", "dispatcher", "__end__"]
+IntegrationCheckNext = Literal["dispatcher", "__end__"]
 
 
 def validate_max_iterations(value: int) -> int:
@@ -142,7 +145,7 @@ def route_after_dispatcher(state: WorkflowState) -> DispatcherNext:
         state: Current workflow state after the dispatcher node.
 
     Returns:
-        ``\"coder\"`` when a task is ready, ``\"verify\"`` when every
+        ``\"coder\"`` when a task is ready, ``\"reviewer\"`` when every
         task in the pass is done, otherwise ``\"__end__\"``.
     """
     status = str(state.get("status") or "")
@@ -152,17 +155,62 @@ def route_after_dispatcher(state: WorkflowState) -> DispatcherNext:
         "dispatcher_failed",
         STATUS_PLANNER_FAILED,
         STATUS_INVALID_INPUT,
+        STATUS_MAX_ITERATIONS,
         "failed",
         "error",
     }:
         return "__end__"
     if phase == "failed":
         return "__end__"
-    if status == "verifying" or phase == "done":
-        return "verify"
+    if status == "reviewing" or phase == "done":
+        return "reviewer"
     if status == "coding" or phase == "running":
         return "coder"
     return "__end__"
+
+
+def route_after_syntax_check(state: WorkflowState) -> SyntaxCheckNext:
+    """Route after the deterministic syntax-check node.
+
+    Args:
+        state: Current workflow state after ``syntax_check``.
+
+    Returns:
+        ``\"integration_check\"`` on success, ``\"dispatcher\"`` when
+        syntax fails and retries remain, otherwise ``\"__end__\"``.
+    """
+    if state.get("syntax_check_passed"):
+        return "integration_check"
+    if iteration_limit_reached(state):
+        return "__end__"
+    status = str(state.get("status") or "")
+    if status in {STATUS_INVALID_INPUT, STATUS_CODER_FAILED, "failed", "error"}:
+        return "__end__"
+    return "dispatcher"
+
+
+def route_after_integration_check(state: WorkflowState) -> IntegrationCheckNext:
+    """Route after the integration-check node.
+
+    Successful and failed checks both return to the dispatcher so it can
+    either advance the task queue or retry the current task with
+    ``integration_feedback``. Exhausted iteration budgets terminate.
+
+    Args:
+        state: Current workflow state after ``integration_check``.
+
+    Returns:
+        ``\"dispatcher\"`` when work should continue, otherwise
+        ``\"__end__\"``.
+    """
+    if state.get("integration_check_passed"):
+        return "dispatcher"
+    if iteration_limit_reached(state):
+        return "__end__"
+    status = str(state.get("status") or "")
+    if status in {STATUS_INVALID_INPUT, STATUS_CODER_FAILED, "failed", "error"}:
+        return "__end__"
+    return "dispatcher"
 
 
 def route_after_coder_gate(state: WorkflowState) -> CoderGateNext:
