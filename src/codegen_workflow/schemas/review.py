@@ -19,7 +19,7 @@ FindingCategory = Literal[
     "documentation",
 ]
 
-ReviewVerdict = Literal["approve", "request_changes", "replan"]
+ReviewVerdict = Literal["approve", "request_changes"]
 
 
 class ReviewFinding(BaseModel):

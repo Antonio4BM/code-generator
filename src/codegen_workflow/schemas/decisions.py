@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-DecisionLiteral = Literal["approve", "request_changes", "replan", "abort"]
+DecisionLiteral = Literal["approve", "request_changes", "abort"]
 
 
 class HumanDecision(BaseModel):
