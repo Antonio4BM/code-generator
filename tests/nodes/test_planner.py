@@ -396,6 +396,8 @@ def test_build_planner_prompt_without_feedback() -> None:
     assert "Mandatory plan checklist" in prompt
     assert "documentation task" in prompt
     assert "integration task" in prompt
+    assert "create/list/update/delete" in prompt
+    assert "parent/child" in prompt
 
 
 def test_planner_system_prompt_requires_integration_and_docs() -> None:
@@ -408,6 +410,18 @@ def test_planner_system_prompt_requires_integration_and_docs() -> None:
     assert "split frontend/backend" in SYSTEM_PROMPT.lower() or (
         "UI" in SYSTEM_PROMPT and "backend" in SYSTEM_PROMPT.lower()
     )
+
+
+def test_planner_system_prompt_strengthens_client_requirements() -> None:
+    """Planner must expand vague client prompts into explicit CRUD coverage."""
+    from codegen_workflow.nodes.planner import SYSTEM_PROMPT
+
+    assert "Strengthen the client prompt" in SYSTEM_PROMPT
+    assert "CRUD / admin / resource apps" in SYSTEM_PROMPT
+    assert "create, read/list" in SYSTEM_PROMPT.lower() or "create, read" in SYSTEM_PROMPT.lower()
+    assert "expandable" in SYSTEM_PROMPT.lower() or "parent→child" in SYSTEM_PROMPT
+    assert "Acceptance criteria quality" in SYSTEM_PROMPT
+    assert "Do not drop a stated property" in SYSTEM_PROMPT
 
 
 def test_validation_error_from_pydantic_on_bad_dict() -> None:
@@ -467,7 +481,6 @@ def test_revision_planning_preserves_previous_and_computes_diff() -> None:
                 "iteration": 1,
             },
             "generated_files": ["src/demo_app/main.py", "README.md"],
-            "verification_report": {"passed": False},
             "review_report": {},
             "feedback_history": [],
         },
@@ -584,7 +597,6 @@ def test_static_to_api_revision_prompt_requires_app_checklist() -> None:
                 "iteration": 1,
             },
             "generated_files": ["index.html", "README.md"],
-            "verification_report": {},
             "review_report": {},
             "feedback_history": [],
         },

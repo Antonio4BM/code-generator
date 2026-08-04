@@ -78,7 +78,7 @@ def test_dispatcher_advances_through_tasks() -> None:
             "generated_files": ["T1.py"],
             "file_hashes": {"T1.py": "abc"},
             "iteration": 0,
-            "status": "verifying",
+            "status": "reviewing",
         }
     )
     assert update["current_task"]["id"] == "T2"
@@ -110,11 +110,11 @@ def test_dispatcher_completes_pass_and_increments_iteration() -> None:
             "generated_files": ["T1.py"],
             "file_hashes": {"T1.py": "abc"},
             "iteration": 0,
-            "status": "verifying",
+            "status": "reviewing",
         }
     )
     assert update["dispatch_phase"] == DISPATCH_PHASE_DONE
-    assert update["status"] == "verifying"
+    assert update["status"] == "reviewing"
     assert update["iteration"] == 1
     assert update["completed_tasks"] == ["T1"]
     assert update["current_task"] == {}
@@ -149,3 +149,29 @@ def test_dispatcher_propagates_coder_failure() -> None:
     )
     assert update["dispatch_phase"] == "failed"
     assert update["status"] == "coder_failed"
+
+
+def test_dispatcher_retries_same_task_after_syntax_failure() -> None:
+    """Syntax-check failures keep the current task and enrich its prompt."""
+    update = dispatcher_node(
+        {
+            "plan": {"tasks": [_task("T1"), _task("T2")]},
+            "dispatch_phase": DISPATCH_PHASE_RUNNING,
+            "current_task": _task("T1"),
+            "pending_tasks": [_task("T2")],
+            "completed_tasks": [],
+            "task_results": [],
+            "syntax_check_passed": False,
+            "syntax_feedback": ["T1.py:1:1: invalid syntax"],
+            "status": "syntax_check_failed",
+            "iteration": 0,
+        }
+    )
+    assert update["dispatch_phase"] == DISPATCH_PHASE_RUNNING
+    assert update["current_task"]["id"] == "T1"
+    assert update["pending_tasks"][0]["id"] == "T2"
+    assert update["completed_tasks"] == []
+    assert update["status"] == "coding"
+    assert update["iteration"] == 1
+    assert "invalid syntax" in update["current_task"]["description"]
+    assert "T1.py:1:1: invalid syntax" in update["current_task"]["acceptance_criteria"]
