@@ -60,32 +60,6 @@ def test_human_change_request_resumption(
         assert coder.call_count == 2
 
 
-def test_human_replan_resumption(
-    api_settings: APISettings,
-    workspace_root,
-) -> None:
-    """replan resumes the same thread and re-invokes the planner."""
-    planner = MagicMock(side_effect=mock_planner)
-    graph = build_graph(
-        checkpointer=InMemorySaver(),
-        planner=planner,
-        coder=mock_coder,
-        reviewer=mock_reviewer,
-        workspace_base_dir=workspace_root,
-    )
-    app = create_app(settings=api_settings, graph=graph)
-    with TestClient(app) as client:
-        workflow_id = _start(client)
-        assert planner.call_count == 1
-        response = client.post(
-            f"/runs/{workflow_id}/decision",
-            json={"decision": "replan", "feedback": "prefer a library package"},
-        )
-        assert response.status_code == 202
-        assert planner.call_count == 2
-        assert response.json()["interrupt"]["gate"] == "reviewer"
-
-
 def test_human_abort_resumption(client: TestClient) -> None:
     """abort terminates the workflow without an approved artifact."""
     workflow_id = _start(client)
@@ -100,7 +74,7 @@ def test_human_abort_resumption(client: TestClient) -> None:
 
 
 def test_feedback_required_for_change_requests(client: TestClient) -> None:
-    """request_changes and replan require meaningful feedback."""
+    """request_changes requires meaningful feedback."""
     workflow_id = _start(client)
     assert (
         client.post(
@@ -112,7 +86,14 @@ def test_feedback_required_for_change_requests(client: TestClient) -> None:
     assert (
         client.post(
             f"/runs/{workflow_id}/decision",
-            json={"decision": "replan", "feedback": "   "},
+            json={"decision": "request_changes", "feedback": "   "},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            f"/runs/{workflow_id}/decision",
+            json={"decision": "replan", "feedback": "prefer FastAPI"},
         ).status_code
         == 422
     )
