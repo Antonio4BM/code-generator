@@ -262,22 +262,6 @@ def test_human_change_request_to_planner_then_coder(tmp_path: Path) -> None:
     assert "plan_diff" in state
 
 
-def test_human_replan_to_planner(tmp_path: Path) -> None:
-    """replan at the human gate returns to the planner."""
-    planner = MagicMock(side_effect=_mock_planner)
-    graph = _graph(tmp_path, planner=planner)
-    _, config = _run_to_human_gate(graph, "replan-planner-1")
-    assert planner.call_count == 1
-    graph.invoke(
-        Command(resume={"decision": "replan", "feedback": "switch to FastAPI"}),
-        config=config,
-    )
-    assert planner.call_count == 2
-    state = graph.get_state(config).values
-    assert state.get("previous_plan")
-    assert state.get("plan_diff") is not None
-
-
 def test_reviewer_approval_to_packaging(tmp_path: Path) -> None:
     """Human approve packages a ZIP artifact for download."""
     graph = _graph(tmp_path)
@@ -510,19 +494,6 @@ def test_remove_feature_request_changes_flow(tmp_path: Path) -> None:
     assert "src/payments.py" in state["coder_result"]["deleted_files"]
     assert not (candidate / "src" / "payments.py").exists()
     assert not (candidate / "tests" / "test_payments.py").exists()
-
-
-def test_reviewer_replan_to_planner(tmp_path: Path) -> None:
-    """replan at the human gate returns to the planner."""
-    planner = MagicMock(side_effect=_mock_planner)
-    graph = _graph(tmp_path, planner=planner)
-    _, config = _run_to_human_gate(graph, "review-replan-1")
-    assert planner.call_count == 1
-    graph.invoke(
-        Command(resume={"decision": "replan", "feedback": "new architecture"}),
-        config=config,
-    )
-    assert planner.call_count == 2
 
 
 def test_abort_routing(tmp_path: Path) -> None:

@@ -214,16 +214,6 @@ def test_coder_request_changes_routes_to_planner() -> None:
     assert route_after_coder_gate(state) == "planner"
 
 
-def test_coder_replan_routes_to_planner() -> None:
-    """Coder-gate replan returns to the planner."""
-    state = {
-        "coder_human_decision": {"decision": "replan"},
-        "iteration": 1,
-        "max_iterations": 4,
-    }
-    assert route_after_coder_gate(state) == "planner"
-
-
 def test_coder_abort_routes_to_end() -> None:
     """Coder-gate abort terminates the workflow."""
     state = {"coder_human_decision": {"decision": "abort"}, "iteration": 1}
@@ -241,16 +231,6 @@ def test_reviewer_request_changes_routes_to_planner() -> None:
     state = {
         "reviewer_human_decision": {"decision": "request_changes"},
         "iteration": 1,
-        "max_iterations": 4,
-    }
-    assert route_after_reviewer_gate(state) == "planner"
-
-
-def test_reviewer_replan_routes_to_planner() -> None:
-    """Reviewer-gate replan returns to the planner."""
-    state = {
-        "reviewer_human_decision": {"decision": "replan"},
-        "iteration": 2,
         "max_iterations": 4,
     }
     assert route_after_reviewer_gate(state) == "planner"
@@ -277,7 +257,7 @@ def test_iteration_limit_blocks_coder_loop() -> None:
 def test_iteration_limit_blocks_reviewer_loop() -> None:
     """Loop-back from reviewer gate ends at the iteration limit."""
     state = {
-        "reviewer_human_decision": {"decision": "replan"},
+        "reviewer_human_decision": {"decision": "request_changes"},
         "iteration": MAX_ITERATIONS,
         "max_iterations": MAX_ITERATIONS,
     }
