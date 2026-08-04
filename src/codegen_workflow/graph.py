@@ -2,14 +2,16 @@
 
 The graph receives only ``user_request``, creates a UUID-scoped
 workspace, and sequences planner → dispatcher → coder (per task) →
-verify → reviewer → human gate → packaging with deterministic, bounded
-routing.
+syntax check → integration check → reviewer → human gate → packaging
+with deterministic, bounded routing.
 
 The dispatcher is a deterministic node that assigns each planner task to
-the unique coder node. Automated review runs before any human interrupt.
-Human ``request_changes`` and ``replan`` decisions both return to the
-planner in revision mode before coding again. Human ``approve`` packages
-the candidate into a downloadable ZIP.
+the unique coder node. After each coder attempt, syntax and integration
+checks run; failures return to the dispatcher with feedback used to
+tighten the next coder prompt. Automated review runs before any human
+interrupt. Human ``request_changes`` and ``replan`` decisions both
+return to the planner in revision mode before coding again. Human
+``approve`` packages the candidate into a downloadable ZIP.
 
 Checkpointing is used for durable workflow state, interruption,
 recovery, and resumption — not as chat-memory storage.
@@ -36,15 +38,18 @@ from langgraph.graph.state import CompiledStateGraph
 from codegen_workflow.nodes.coder import coder_node
 from codegen_workflow.nodes.dispatcher import dispatcher_node
 from codegen_workflow.nodes.human_gates import reviewer_human_gate
+from codegen_workflow.nodes.integration_check import integration_check_node
 from codegen_workflow.nodes.planner import planner_node
 from codegen_workflow.nodes.reviewer import reviewer_node
-from codegen_workflow.nodes.verification import verification_node
+from codegen_workflow.nodes.syntax_check import syntax_check_node
 from codegen_workflow.packaging import package_project_node
 from codegen_workflow.routing import (
     route_after_dispatcher,
     route_after_initialize,
+    route_after_integration_check,
     route_after_planner,
     route_after_reviewer_gate,
+    route_after_syntax_check,
 )
 from codegen_workflow.state import WorkflowState
 from codegen_workflow.workspace import create_workflow_id, initialize_workspace_node
@@ -69,8 +74,9 @@ def build_graph(
     planner: StateNode[WorkflowState, None] | None = None,
     dispatcher: StateNode[WorkflowState, None] | None = None,
     coder: StateNode[WorkflowState, None] | None = None,
+    syntax_check: StateNode[WorkflowState, None] | None = None,
+    integration_check: StateNode[WorkflowState, None] | None = None,
     reviewer: StateNode[WorkflowState, None] | None = None,
-    verify: StateNode[WorkflowState, None] | None = None,
     workspace_base_dir: Path | str | None = None,
 ) -> CompiledStateGraph[WorkflowState, None, WorkflowState, WorkflowState]:
     """Build and compile the code-generation workflow graph.
@@ -82,8 +88,10 @@ def build_graph(
         planner: Optional override for the planner node callable.
         dispatcher: Optional override for the dispatcher node callable.
         coder: Optional override for the coder node callable.
+        syntax_check: Optional override for the syntax-check node.
+        integration_check: Optional override for the integration-check
+            node.
         reviewer: Optional override for the reviewer node callable.
-        verify: Optional override for the verification node callable.
         workspace_base_dir: Optional parent directory for workspaces.
 
     Returns:
@@ -118,8 +126,12 @@ def build_graph(
         coder if coder is not None else coder_node,
     )
     graph.add_node(
-        "verify",
-        verify if verify is not None else verification_node,
+        "syntax_check",
+        syntax_check if syntax_check is not None else syntax_check_node,
+    )
+    graph.add_node(
+        "integration_check",
+        integration_check if integration_check is not None else integration_check_node,
     )
     graph.add_node(
         "reviewer",
@@ -150,15 +162,31 @@ def build_graph(
         route_after_dispatcher,
         {
             "coder": "coder",
-            "verify": "verify",
+            "reviewer": "reviewer",
             "__end__": END,
         },
     )
-    # Coder always returns to the dispatcher so remaining tasks can run.
-    # Verification, automated review, and the human gate stay mandatory
-    # after the dispatcher marks the pass complete.
-    graph.add_edge("coder", "dispatcher")
-    graph.add_edge("verify", "reviewer")
+    # Coder always enters syntax check. Failures return to the dispatcher
+    # with feedback; success continues through integration check, then
+    # back to the dispatcher for the next task or reviewer hand-off.
+    graph.add_edge("coder", "syntax_check")
+    graph.add_conditional_edges(
+        "syntax_check",
+        route_after_syntax_check,
+        {
+            "integration_check": "integration_check",
+            "dispatcher": "dispatcher",
+            "__end__": END,
+        },
+    )
+    graph.add_conditional_edges(
+        "integration_check",
+        route_after_integration_check,
+        {
+            "dispatcher": "dispatcher",
+            "__end__": END,
+        },
+    )
     graph.add_edge("reviewer", "reviewer_human_gate")
     graph.add_conditional_edges(
         "reviewer_human_gate",
@@ -186,8 +214,8 @@ def create_workflow(
         checkpointer: In-memory or persistent checkpointer instance.
         workspace_base_dir: Optional parent directory for workspaces.
         **node_overrides: Optional ``planner``, ``dispatcher``, ``coder``,
-            ``reviewer``, or ``verify`` callables forwarded to
-            :func:`build_graph`.
+            ``syntax_check``, ``integration_check``, or ``reviewer``
+            callables forwarded to :func:`build_graph`.
 
     Returns:
         Compiled workflow graph.
