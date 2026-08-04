@@ -114,8 +114,8 @@ Process:
 5. For plan_revision, reconcile only the assigned task files with the
    revised plan unless no task is assigned, in which case reconcile the
    full manifest.
-6. Address verification failures, reviewer findings, and human feedback
-   only when they affect the assigned task files.
+6. Address reviewer findings and human feedback only when they affect
+   the assigned task files.
 7. Call resolve_feedback(finding_id, resolution) only after making the
    corresponding file changes.
 8. When finished, stop calling tools and reply with a short plain-text
@@ -270,29 +270,15 @@ def extract_findings(state: WorkflowState) -> list[tuple[str, str]]:
             else:
                 add(f"review_{index}", str(finding))
 
-    verification = state.get("verification_report") or {}
-    if verification and verification.get("passed") is False:
-        commands = verification.get("commands") or []
-        failed = [
-            cmd
-            for cmd in commands
-            if isinstance(cmd, dict) and int(cmd.get("exit_code", 0) or 0) != 0
-        ]
-        if failed:
-            for index, cmd in enumerate(failed):
-                name = str(cmd.get("name") or f"cmd_{index}")
-                stderr = str(cmd.get("stderr") or cmd.get("stdout") or "failed")
-                add(f"verification_{name}", stderr[:500])
-        else:
-            errors = verification.get("errors") or []
-            if errors:
-                for index, err in enumerate(errors):
-                    add(f"verification_error_{index}", str(err)[:500])
-            else:
-                add(
-                    "verification_failed",
-                    str(verification.get("overall_status") or "verification failed"),
-                )
+    for index, item in enumerate(state.get("syntax_feedback") or []):
+        text = str(item).strip()
+        if text:
+            add(f"syntax_{index}", text)
+
+    for index, item in enumerate(state.get("integration_feedback") or []):
+        text = str(item).strip()
+        if text:
+            add(f"integration_{index}", text)
 
     return findings
 
@@ -987,7 +973,7 @@ def coder_node(
 
     # Missing mandatory in-scope files are a soft failure only when nothing
     # was produced; otherwise surface them in unresolved_issues and return
-    # to the dispatcher so the remaining tasks (or verification) can run.
+    # to the dispatcher so the remaining tasks (or review) can run.
     missing = [path for path, ok in result.manifest_compliance.items() if not ok]
     if missing and not (
         result.created_files or result.modified_files or existing_files
@@ -1007,7 +993,7 @@ def coder_node(
         "file_hashes": tools.file_hashes(),
         "coder_result": result.model_dump(),
         "iteration": next_iteration,
-        "status": "verifying",
+        "status": "reviewing",
         "errors": [],
     }
 
