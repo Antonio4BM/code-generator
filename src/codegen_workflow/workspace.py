@@ -27,7 +27,7 @@ from codegen_workflow.state import WorkflowState
 DEFAULT_WORKSPACES_ROOT = Path("workspaces")
 
 # Subdirectories created under every workflow workspace root.
-WORKSPACE_SUBDIRS = ("candidate", "snapshots", "final")
+WORKSPACE_SUBDIRS = ("candidate", "snapshots", "final", "plan")
 
 
 def create_workflow_id() -> str:
@@ -94,6 +94,18 @@ def candidate_dir(workspace_path: Path | str) -> Path:
         Path to the ``candidate`` subdirectory.
     """
     return Path(workspace_path).resolve() / "candidate"
+
+
+def plan_dir(workspace_path: Path | str) -> Path:
+    """Return the planner artifact directory for a workspace.
+
+    Args:
+        workspace_path: Absolute or relative workspace root.
+
+    Returns:
+        Path to the ``plan`` subdirectory.
+    """
+    return Path(workspace_path).resolve() / "plan"
 
 
 def snapshots_dir(workspace_path: Path | str) -> Path:
