@@ -25,7 +25,7 @@ def test_workspace_creation(tmp_path: Path) -> None:
     workflow_id, root = create_workspace(base_dir=tmp_path)
     assert root.is_dir()
     assert workflow_id in str(root)
-    for name in ("candidate", "snapshots", "final"):
+    for name in ("candidate", "snapshots", "final", "plan"):
         assert (root / name).is_dir()
 
 

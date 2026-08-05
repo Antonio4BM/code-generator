@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
 from codegen_workflow.nodes.planner import (
     MAX_USER_REQUEST_CHARS,
+    PROJECT_PLAN_FILENAME,
     build_planner_prompt,
     planner_node,
 )
 from codegen_workflow.schemas.plan import ProjectPlan
+from codegen_workflow.workspace import create_workspace
 
 
 def _valid_plan_dict(**overrides: Any) -> dict[str, Any]:
@@ -606,3 +609,64 @@ def test_static_to_api_revision_prompt_requires_app_checklist() -> None:
     assert "OPTIONAL" in prompt
     assert "Backend language/framework" in prompt
     assert "browser-open" in prompt.lower()
+
+
+def test_planner_writes_project_plan_json(tmp_path: Path) -> None:
+    """Successful planning persists ProjectPlan JSON under workspace/plan/."""
+    workflow_id, workspace = create_workspace(base_dir=tmp_path)
+    llm = MagicMock()
+    llm.invoke.return_value = _api_plan()
+
+    result = planner_node(
+        {
+            "user_request": "Build a FastAPI /health service.",
+            "planner_feedback": [],
+            "workspace_path": str(workspace),
+            "workflow_id": workflow_id,
+        },
+        llm=llm,
+    )
+
+    assert result["status"] == "coding"
+    plan_path = workspace / "plan" / PROJECT_PLAN_FILENAME
+    assert plan_path.is_file()
+    written = ProjectPlan.model_validate_json(plan_path.read_text(encoding="utf-8"))
+    assert written.project_name == result["plan"]["project_name"]
+    assert written.model_dump() == result["plan"]
+
+
+def test_planner_overwrites_plan_json_on_revision(tmp_path: Path) -> None:
+    """Revision planning replaces the on-disk ProjectPlan JSON."""
+    workflow_id, workspace = create_workspace(base_dir=tmp_path)
+    plan_path = workspace / "plan" / PROJECT_PLAN_FILENAME
+    original = _cli_plan()
+    plan_path.write_text(original.model_dump_json(indent=2), encoding="utf-8")
+
+    revised = _api_plan()
+    llm = MagicMock()
+    llm.invoke.return_value = revised
+
+    result = planner_node(
+        {
+            "user_request": "Upgrade the CLI into a FastAPI service.",
+            "planner_feedback": ["Add a REST API."],
+            "workspace_path": str(workspace),
+            "workflow_id": workflow_id,
+            "plan": original.model_dump(),
+            "change_request": {
+                "feedback": "Add a REST API.",
+                "source_gate": "reviewer",
+                "iteration": 1,
+            },
+            "generated_files": [],
+            "review_report": {},
+            "feedback_history": [],
+        },
+        llm=llm,
+    )
+
+    assert result["status"] == "coding"
+    assert result["plan"]["project_name"] == "items_api"
+    written = ProjectPlan.model_validate_json(plan_path.read_text(encoding="utf-8"))
+    assert written.project_name == "items_api"
+    assert written.model_dump() == result["plan"]
