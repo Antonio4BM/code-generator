@@ -63,11 +63,9 @@ Verdict rules:
 - approve: only when there are no blocking or major findings, every
   mandatory acceptance criterion passes, every mandatory manifest file
   exists, and plan-diff structural checks pass when applicable.
-- request_changes: plan remains valid but implementation must change
-  (including syntax or plan-diff structural issues). Prefer this verdict
-  so the dispatcher can re-run the coder.
-- replan: approved architecture/task decomposition is insufficient or
-  contradictory.
+- request_changes: implementation, architecture, or plan structure must
+  change (including syntax or plan-diff structural issues). Prefer this
+  verdict so the workflow can revise via the planner then re-run coding.
 
 Findings must be concrete, with evidence, file/line when available, and
 an actionable recommendation. Never emit generic advice such as
@@ -387,7 +385,7 @@ def enforce_review_invariants(
             or not all_manifest_present
         ):
             verdict = "request_changes"
-    elif verdict not in {"request_changes", "replan"}:
+    elif verdict != "request_changes":
         verdict = "request_changes"
 
     files = list(dict.fromkeys([*reviewed_files, *report.reviewed_files]))
@@ -434,7 +432,7 @@ def reviewer_node(
         plan = ProjectPlan.model_validate(plan_raw)
     except ValidationError as exc:
         report = ReviewReport(
-            verdict="replan",
+            verdict="request_changes",
             acceptance_criteria_results={},
             manifest_results={},
             reviewed_files=[],
@@ -451,7 +449,7 @@ def reviewer_node(
                 )
             ],
             residual_risks=["Plan validation failed before code review."],
-            summary="Replan required due to invalid plan payload.",
+            summary="Plan revision required due to invalid plan payload.",
         )
         return {
             "review_report": report.model_dump(),

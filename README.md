@@ -10,7 +10,7 @@ Greenfield code-generation system that turns a free-text software ticket into a 
 - Planner plans include documentation (`README.md`) and, for UI+API apps, a dedicated integration task
 - Coder prompts are task-scoped, with extra guidance for integration wiring and documentation
 - Reviewer checks syntax, plan-diff structural changes, acceptance criteria, and code quality
-- Human decisions: `approve`, `request_changes`, `replan`, or `abort`
+- Human decisions: `approve`, `request_changes`, or `abort`
 - Isolated per-run workspaces under `workspaces/` and ZIP artifacts under `artifacts/`
 - HTTP API for status, redacted traces, candidate file preview, and artifact download
 - One-page chat UI at `/` for submitting tickets and reviewing gates
@@ -83,7 +83,7 @@ With the server running, open `/` and submit a ticket. When the workflow pauses 
 | `GET` | `/health` | Liveness probe |
 | `GET` | `/ready` | Readiness checks (no LLM call) |
 | `POST` | `/run-ticket` | Start a workflow from `{ "ticket": "...", "max_iterations": 1-4 }` |
-| `POST` | `/runs/{workflow_id}/decision` | Resume with `{ "decision": "approve\|request_changes\|replan\|abort", "feedback": "..." }` |
+| `POST` | `/runs/{workflow_id}/decision` | Resume with `{ "decision": "approve\|request_changes\|abort", "feedback": "..." }` |
 | `GET` | `/runs/{workflow_id}` | Current run status |
 | `GET` | `/runs/{workflow_id}/trace` | Redacted intermediate trace |
 | `GET` | `/runs/{workflow_id}/files` | List files under the run `candidate/` tree |
@@ -98,7 +98,7 @@ curl -s -X POST http://127.0.0.1:8000/run-ticket \
   -d '{"ticket":"Build a small Python CLI that prints hello"}'
 ```
 
-`request_changes` and `replan` require non-empty `feedback`. Responses use `201`/`200` when a terminal step finishes and `202` when the run is paused for human review.
+`request_changes` requires non-empty `feedback`. Responses use `201`/`200` when a terminal step finishes and `202` when the run is paused for human review.
 
 ### Library entry points
 
@@ -117,7 +117,7 @@ POST /run-ticket
   → dispatcher ⇄ coder   (one coder invocation per plan task)
   → reviewer
   → reviewer_human_gate  ─┬─ approve → package_project → ZIP artifact
-                          ├─ request_changes / replan → planner (revision)
+                          ├─ request_changes → planner (revision)
                           └─ abort → end
 ```
 
@@ -129,7 +129,7 @@ POST /run-ticket
 | `dispatcher` | Deterministic fan-out: assigns each plan task to the coder in dependency order |
 | `coder` | Single reusable LLM node; implements only the dispatcher-assigned task |
 | `reviewer` | Automated review of syntax, plan-diff structure, acceptance criteria, and quality |
-| `reviewer_human_gate` | Sole human interrupt (`approve` / `request_changes` / `replan` / `abort`) |
+| `reviewer_human_gate` | Sole human interrupt (`approve` / `request_changes` / `abort`) |
 | `package_project` | Builds the downloadable ZIP after approval |
 
 The graph owns orchestration and checkpointing (`InMemorySaver` by default). Agent prompts and tools live under `src/codegen_workflow/nodes/` and `tools/`. The FastAPI layer in `src/codegen_workflow/api/` adapts HTTP to graph invoke/resume without duplicating agent logic.

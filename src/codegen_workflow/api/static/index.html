@@ -356,13 +356,12 @@
             <select id="decision">
               <option value="approve">approve</option>
               <option value="request_changes">request_changes</option>
-              <option value="replan">replan</option>
               <option value="abort">abort</option>
             </select>
           </label>
           <label id="feedback-label">
             Feedback
-            <textarea id="feedback" placeholder="Required for request_changes / replan"></textarea>
+            <textarea id="feedback" placeholder="Required for request_changes"></textarea>
           </label>
           <p class="pending-tag" id="pending-tag" aria-hidden="true">Submitting decision…</p>
           <button type="button" id="decide">Submit decision</button>
@@ -465,13 +464,13 @@
           target: "#decision",
           title: "What the decisions are for",
           description:
-            "approve packages the project so you can download the ZIP. request_changes sends the project back for code fixes (feedback required). replan rebuilds the plan when structure or architecture should change (feedback required). abort stops the workflow.",
+            "approve packages the project so you can download the ZIP. request_changes sends the project back for planner revision and code fixes (feedback required). abort stops the workflow.",
         },
         {
           target: "#decide",
           title: "Submit your decision",
           description:
-            "After you choose a decision—and add feedback if you picked request_changes or replan—click here to resume the workflow.",
+            "After you choose a decision—and add feedback if you picked request_changes—click here to resume the workflow.",
         },
       ];
 
@@ -755,8 +754,7 @@
       syncReviewTourButton();
 
       function syncFeedbackField() {
-        const needsFeedback =
-          decisionEl.value === "request_changes" || decisionEl.value === "replan";
+        const needsFeedback = decisionEl.value === "request_changes";
         feedbackLabel.hidden = !needsFeedback;
         if (!needsFeedback) {
           feedbackEl.value = "";
@@ -830,10 +828,10 @@
         if (gate === "reviewer") {
           return (
             "Automated review is done. Inspect the files, then approve to " +
-            "download the ZIP, or request changes / replan."
+            "download the ZIP, or request changes."
           );
         }
-        return "Approve, request changes, replan, or abort the paused workflow.";
+        return "Approve, request changes, or abort the paused workflow.";
       }
 
       function renderAssistant(data) {
@@ -901,15 +899,13 @@
       decideBtn.addEventListener("click", async () => {
         if (!workflowId || decisionPending) return;
         const decision = decisionEl.value;
-        const needsFeedback =
-          decision === "request_changes" || decision === "replan";
+        const needsFeedback = decision === "request_changes";
         if (needsFeedback && !feedbackEl.value.trim()) {
           statusEl.textContent = "Feedback is required for this decision.";
           return;
         }
         const pendingLabels = {
           request_changes: "Requesting changes…",
-          replan: "Replanning…",
           approve: "Approving…",
           abort: "Aborting…",
         };

@@ -100,12 +100,12 @@ class HumanDecisionRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    decision: Literal["approve", "request_changes", "replan", "abort"]
+    decision: Literal["approve", "request_changes", "abort"]
     feedback: str = Field(default="", max_length=10_000)
 
     @model_validator(mode="after")
     def require_feedback_for_revision(self) -> HumanDecisionRequest:
-        """Require meaningful feedback for change and replan decisions.
+        """Require meaningful feedback for request_changes decisions.
 
         Returns:
             The validated model instance.
@@ -113,11 +113,10 @@ class HumanDecisionRequest(BaseModel):
         Raises:
             ValueError: If feedback is missing for revision decisions.
         """
-        if self.decision in {"request_changes", "replan"}:
-            if not self.feedback.strip():
-                raise ValueError(
-                    f"feedback is required when decision is {self.decision!r}"
-                )
+        if self.decision == "request_changes" and not self.feedback.strip():
+            raise ValueError(
+                "feedback is required when decision is 'request_changes'"
+            )
         return self
 
 
