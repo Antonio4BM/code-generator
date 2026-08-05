@@ -2,8 +2,10 @@
 
 Converts a natural-language software request into a validated
 ``ProjectPlan``. Supports initial planning and revision planning when
-a human ``change_request`` is present. Returns a LangGraph state update
-and never writes project files or selects the next graph edge.
+a human ``change_request`` is present. Persists the validated plan JSON
+under the workspace ``plan/`` directory. Returns a LangGraph state
+update and does not select the next graph edge or write candidate
+source files.
 """
 
 from __future__ import annotations
@@ -25,7 +27,7 @@ from codegen_workflow.schemas.plan import (
     validate_plan,
 )
 from codegen_workflow.state import WorkflowState
-from codegen_workflow.workspace import candidate_dir
+from codegen_workflow.workspace import candidate_dir, plan_dir
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +38,9 @@ MAX_USER_REQUEST_CHARS = 20_000
 MAX_STRUCTURED_OUTPUT_ATTEMPTS = 3
 
 DEFAULT_PLANNER_MODEL = os.environ.get("PLANNER_MODEL", "gpt-4o-mini")
+
+# Filename written under ``<workspace>/plan/`` after a successful plan.
+PROJECT_PLAN_FILENAME = "project_plan.json"
 
 SYSTEM_PROMPT = """\
 You are the planner for a greenfield code-generation workflow.
@@ -395,6 +400,33 @@ def _file_tree_from_state(state: WorkflowState) -> list[str]:
     return files
 
 
+def write_project_plan(
+    workspace_path: str | Path,
+    plan: ProjectPlan,
+) -> Path:
+    """Create the workspace plan directory and write ``project_plan.json``.
+
+    Args:
+        workspace_path: Workflow workspace root.
+        plan: Validated project plan to persist.
+
+    Returns:
+        Absolute path to the written JSON file.
+
+    Raises:
+        OSError: If the directory or file cannot be created.
+    """
+    destination = plan_dir(workspace_path)
+    destination.mkdir(parents=True, exist_ok=True)
+    output_path = destination / PROJECT_PLAN_FILENAME
+    output_path.write_text(
+        plan.model_dump_json(indent=2),
+        encoding="utf-8",
+    )
+    logger.info("Wrote project plan to %s", output_path)
+    return output_path
+
+
 def is_revision_request(state: WorkflowState) -> bool:
     """Return whether the planner should run in revision mode.
 
@@ -713,8 +745,10 @@ def planner_node(
     """Produce a validated project plan from the user request.
 
     Runs in initial planning mode or revision mode when ``plan`` and
-    ``change_request`` are present. Returns a state update and does not
-    select the next graph node or write files into the workspace.
+    ``change_request`` are present. Persists the plan JSON under
+    ``<workspace>/plan/project_plan.json`` when ``workspace_path`` is set.
+    Returns a state update and does not select the next graph node or
+    write candidate source files.
 
     Args:
         state: Current workflow state.
@@ -746,6 +780,16 @@ def planner_node(
             plan = invoke_planner_model(model, validated, feedback)
     except Exception as exc:  # noqa: BLE001 - map failures for routing
         return _map_planner_exception(exc, preserve_plan=current_plan)
+
+    workspace_path = state.get("workspace_path")
+    if workspace_path:
+        try:
+            write_project_plan(workspace_path, plan)
+        except OSError as exc:
+            return _map_planner_exception(
+                exc,
+                preserve_plan=current_plan,
+            )
 
     if revision:
         assert current_plan is not None
