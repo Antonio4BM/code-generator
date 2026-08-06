@@ -44,6 +44,8 @@ def test_initialize_initial_state_values(tmp_path: Path) -> None:
     assert update["generated_files"] == []
     assert update["syntax_check_passed"] is False
     assert update["syntax_feedback"] == []
+    assert update["validation_passed"] is False
+    assert update["validation_feedback"] == []
     assert update["integration_check_passed"] is False
     assert update["integration_feedback"] == []
     assert update["workflow_id"] == "init-state-1"

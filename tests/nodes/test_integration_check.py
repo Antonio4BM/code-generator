@@ -247,3 +247,80 @@ def test_dispatcher_consumes_integration_feedback(tmp_path: Path) -> None:
     assert update["integration_feedback"]
     assert update["status"] == "integration_check_failed"
     assert any("missing.py" in item for item in update["integration_feedback"])
+
+
+def test_integration_check_fails_incomplete_frontend_crud(tmp_path: Path) -> None:
+    """Plans that require user/device UI CRUD fail when the UI is partial."""
+    from codegen_workflow.nodes.integration_check import (
+        check_frontend_crud_completeness,
+    )
+
+    workspace = _workspace(tmp_path)
+    candidate = workspace / "candidate"
+    _write(
+        candidate,
+        "app.py",
+        "from flask import Flask, send_from_directory\n"
+        "app = Flask(__name__)\n\n"
+        "@app.get('/')\n"
+        "def index():\n"
+        "    return send_from_directory('.', 'index.html')\n\n"
+        "@app.get('/api/users')\n"
+        "def users():\n"
+        "    return []\n\n"
+        "@app.get('/api/devices')\n"
+        "def devices():\n"
+        "    return []\n",
+    )
+    _write(
+        candidate,
+        "index.html",
+        "<!doctype html><html><script src='script.js'></script></html>\n",
+    )
+    _write(
+        candidate,
+        "script.js",
+        "async function addUser() {\n"
+        "  await fetch('/api/users', { method: 'POST', body: '{}' });\n"
+        "}\n"
+        "async function deleteUser(id) {\n"
+        "  await fetch('/api/users/' + id, { method: 'DELETE' });\n"
+        "}\n"
+        "async function deleteDevice(id) {\n"
+        "  await fetch('/api/devices/' + id, { method: 'DELETE' });\n"
+        "}\n",
+    )
+
+    plan = {
+        "objective": "Admin system for users and devices with frontend CRUD",
+        "architecture_pattern": "fullstack",
+        "stories": [
+            {
+                "title": "Manage users and devices",
+                "description": "Create update delete users and devices in the UI",
+                "acceptance_criteria": [
+                    "creating, updating, and deleting users",
+                    "creating, updating, and deleting devices",
+                ],
+            }
+        ],
+        "file_manifest": [
+            {"path": "app.py", "purpose": "api"},
+            {"path": "index.html", "purpose": "ui"},
+            {"path": "script.js", "purpose": "ui js"},
+        ],
+        "run_command": "python app.py",
+    }
+    files = ["app.py", "index.html", "script.js"]
+    crud_feedback = check_frontend_crud_completeness(candidate, files, plan)
+    assert crud_feedback
+    assert any("update" in item.lower() for item in crud_feedback)
+
+    update = integration_check_node(
+        {"workspace_path": str(workspace), "plan": plan}
+    )
+    assert update["integration_check_passed"] is False
+    assert any(
+        "device" in item.lower() or "user update" in item.lower()
+        for item in update["integration_feedback"]
+    )

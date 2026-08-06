@@ -142,3 +142,16 @@ def test_search_files(tools: WorkspaceFileTools) -> None:
     tools.write_file("a.py", "alpha\n")
     tools.write_file("b.py", "beta\n")
     assert tools.search_files("alpha") == ["a.py"]
+
+
+def test_write_file_normalizes_double_escaped_newlines(tools: WorkspaceFileTools) -> None:
+    """Escaped single-line payloads are decoded into real source text."""
+    tools.write_file(
+        "index.html",
+        '<!DOCTYPE html>\\n<html lang=\\"en\\">\\n<body>Hi</body>\\n</html>',
+    )
+    content = tools.read_file("index.html")
+    assert "\n" in content
+    assert '\\n' not in content
+    assert 'lang="en"' in content
+    assert content.count("\n") >= 3

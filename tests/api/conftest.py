@@ -12,6 +12,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from codegen_workflow.api.app import create_app
 from codegen_workflow.api.config import APISettings
 from codegen_workflow.graph import build_graph
+from codegen_workflow.nodes.validation import validation_node
 
 
 SAMPLE_PLAN = {
@@ -65,7 +66,11 @@ def mock_coder(state: dict[str, Any]) -> dict[str, Any]:
     return {
         "generated_files": ["hello.py", "README.md"],
         "file_hashes": {"hello.py": "hash1", "README.md": "hash2"},
-        "coder_result": {"summary": f"Generated hello CLI (iteration {iteration})"},
+        "coder_result": {
+            "summary": f"Generated hello CLI (iteration {iteration})",
+            "created_files": ["hello.py", "README.md"],
+            "modified_files": [],
+        },
         "iteration": iteration,
         "status": "reviewing",
     }
@@ -83,6 +88,11 @@ def mock_reviewer(state: dict[str, Any]) -> dict[str, Any]:
         },
         "status": "awaiting_reviewer_approval",
     }
+
+
+def mock_validation(state: dict[str, Any]) -> dict[str, Any]:
+    """Run deterministic validation only (no live LLM) in API tests."""
+    return validation_node(state, skip_llm=True)
 
 
 def failing_planner(state: dict[str, Any]) -> dict[str, Any]:
@@ -131,6 +141,7 @@ def mock_graph(workspace_root: Path):
         checkpointer=InMemorySaver(),
         planner=mock_planner,
         coder=mock_coder,
+        validation=mock_validation,
         reviewer=mock_reviewer,
         workspace_base_dir=workspace_root,
     )
@@ -151,6 +162,7 @@ def planner_fail_client(api_settings: APISettings, workspace_root: Path) -> Test
         checkpointer=InMemorySaver(),
         planner=failing_planner,
         coder=mock_coder,
+        validation=mock_validation,
         reviewer=mock_reviewer,
         workspace_base_dir=workspace_root,
     )
