@@ -35,6 +35,31 @@ FORBIDDEN_FILENAMES = frozenset(
 _FORBIDDEN_BASENAME_RE = re.compile(r"^\.env(\..+)?$", re.IGNORECASE)
 
 
+def normalize_tool_write_content(content: str) -> str:
+    """Repair common model double-escaping in ``write_file`` payloads.
+
+    Models sometimes emit a single-line string where newlines and quotes are
+    still escaped (``\\n``, ``\\"``). That produces unusable source files.
+    When the payload has no real newlines but contains escaped newlines,
+    decode those sequences into real characters.
+
+    Args:
+        content: Raw tool-call content string.
+
+    Returns:
+        Content with accidental escape sequences normalized when detected.
+    """
+    if not content or "\n" in content or "\\n" not in content:
+        return content
+    return (
+        content.replace("\\r\\n", "\n")
+        .replace("\\n", "\n")
+        .replace("\\t", "\t")
+        .replace('\\"', '"')
+        .replace("\\'", "'")
+    )
+
+
 class WorkspaceSecurityError(ValueError):
     """Raised when a path or write violates workspace security rules."""
 
@@ -204,6 +229,7 @@ class WorkspaceFileTools:
         """
         if content is None:
             raise ValueError("content is required")
+        content = normalize_tool_write_content(str(content))
         encoded = content.encode("utf-8")
         if len(encoded) > self.max_file_size:
             raise WorkspaceLimitError(

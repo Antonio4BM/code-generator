@@ -15,10 +15,19 @@ from pydantic import ValidationError
 
 from codegen_workflow.schemas.plan import ImplementationTask, ProjectPlan
 from codegen_workflow.state import WorkflowState
+from codegen_workflow.routing import (
+    MAX_CHECK_RETRIES,
+    STATUS_CHECK_RETRIES_EXHAUSTED,
+)
 
 DISPATCH_PHASE_RUNNING = "running"
+DISPATCH_PHASE_INTEGRATING = "integrating"
 DISPATCH_PHASE_DONE = "done"
 DISPATCH_PHASE_FAILED = "failed"
+
+# Marker used to replace prior check-retry feedback in a task description
+# without permanently appending every failed attempt into the prompt.
+_CHECK_FEEDBACK_MARKER = "\n\n--- CHECK FEEDBACK ---\n"
 
 
 def topological_task_order(
@@ -169,6 +178,7 @@ def _start_dispatch(tasks: list[ImplementationTask]) -> dict[str, Any]:
             "pending_tasks": [],
             "completed_tasks": [],
             "task_results": [],
+            "check_retry_count": 0,
             "status": "coding",
         }
 
@@ -179,6 +189,7 @@ def _start_dispatch(tasks: list[ImplementationTask]) -> dict[str, Any]:
         "pending_tasks": rest,
         "completed_tasks": [],
         "task_results": [],
+        "check_retry_count": 0,
         "status": "coding",
     }
 
@@ -186,15 +197,55 @@ def _start_dispatch(tasks: list[ImplementationTask]) -> dict[str, Any]:
 def _retry_current_task(state: WorkflowState, *, reason: str) -> dict[str, Any]:
     """Keep the active task assigned after a failed check stage.
 
+    Does not increment the workflow ``iteration`` counter. Retries are
+    bounded by ``check_retry_count`` / :data:`MAX_CHECK_RETRIES`.
+
     Args:
-        state: Workflow state after syntax or integration failure.
+        state: Workflow state after syntax, validation, or integration
+            failure.
         reason: Human-readable reason recorded for debugging.
 
     Returns:
-        Partial state update that re-enters coding for ``current_task``.
+        Partial state update that re-enters coding for ``current_task``,
+        or a terminal failure when check retries are exhausted.
     """
+    check_retry_count = int(state.get("check_retry_count") or 0)
+    if check_retry_count >= MAX_CHECK_RETRIES:
+        feedback_bits = [
+            str(item)
+            for item in (
+                list(state.get("syntax_feedback") or [])
+                + list(state.get("validation_feedback") or [])
+                + list(state.get("integration_feedback") or [])
+            )
+            if str(item).strip()
+        ]
+        return {
+            "dispatch_phase": DISPATCH_PHASE_FAILED,
+            "check_retry_count": check_retry_count,
+            "status": STATUS_CHECK_RETRIES_EXHAUSTED,
+            "errors": [
+                {
+                    "type": STATUS_CHECK_RETRIES_EXHAUSTED,
+                    "message": (
+                        f"check retries exhausted ({check_retry_count}/"
+                        f"{MAX_CHECK_RETRIES}) after {reason}: "
+                        + (
+                            "; ".join(feedback_bits[:5])
+                            or "no additional feedback"
+                        )
+                    ),
+                }
+            ],
+        }
+
     syntax_feedback = [
         str(item) for item in (state.get("syntax_feedback") or []) if str(item).strip()
+    ]
+    validation_feedback = [
+        str(item)
+        for item in (state.get("validation_feedback") or [])
+        if str(item).strip()
     ]
     integration_feedback = [
         str(item)
@@ -208,6 +259,12 @@ def _retry_current_task(state: WorkflowState, *, reason: str) -> dict[str, Any]:
             "Syntax check failed. Fix these issues before continuing:\n"
             + "\n".join(f"- {item}" for item in syntax_feedback)
         )
+    if validation_feedback:
+        prompt_hints.append(
+            "Task validation failed. The created/modified files did not "
+            "complete the task. Fix these issues before continuing:\n"
+            + "\n".join(f"- {item}" for item in validation_feedback)
+        )
     if integration_feedback:
         prompt_hints.append(
             "Integration check failed. Fix these issues before continuing:\n"
@@ -215,22 +272,33 @@ def _retry_current_task(state: WorkflowState, *, reason: str) -> dict[str, Any]:
         )
     if prompt_hints:
         # Enrich the dispatcher-assigned task so the coder prompt includes
-        # deterministic check feedback on the next attempt.
+        # the latest check feedback. Replace any prior CHECK FEEDBACK block
+        # instead of appending forever across retries.
         existing = str(current.get("description") or "").rstrip()
+        if _CHECK_FEEDBACK_MARKER in existing:
+            existing = existing.split(_CHECK_FEEDBACK_MARKER, 1)[0].rstrip()
         hint_block = "\n\n".join(prompt_hints)
         current["description"] = (
-            f"{existing}\n\n{hint_block}".strip() if existing else hint_block
+            f"{existing}{_CHECK_FEEDBACK_MARKER}{hint_block}".strip()
+            if existing
+            else f"{_CHECK_FEEDBACK_MARKER.strip()}\n{hint_block}"
         )
-        criteria = [
-            str(item) for item in (current.get("acceptance_criteria") or []) if str(item)
-        ]
-        for item in syntax_feedback + integration_feedback:
-            if item not in criteria:
-                criteria.append(item)
-        if criteria:
-            current["acceptance_criteria"] = criteria
+        # Keep original acceptance criteria; check feedback lives in the
+        # description so retries do not inflate criteria into an impossible
+        # checklist for the validator.
 
-    iteration = int(state.get("iteration") or 0) + 1
+    task_id = str(current.get("id") or "").strip() or "full_plan"
+    completed = [
+        str(item)
+        for item in (state.get("completed_tasks") or [])
+        if str(item) != task_id
+    ]
+    task_results = [
+        dict(item)
+        for item in (state.get("task_results") or [])
+        if isinstance(item, dict) and str(item.get("task_id") or "") != task_id
+    ]
+
     return {
         "dispatch_phase": DISPATCH_PHASE_RUNNING,
         "current_task": current,
@@ -239,19 +307,17 @@ def _retry_current_task(state: WorkflowState, *, reason: str) -> dict[str, Any]:
             for item in (state.get("pending_tasks") or [])
             if isinstance(item, dict)
         ],
-        "completed_tasks": [str(item) for item in (state.get("completed_tasks") or [])],
-        "task_results": [
-            dict(item)
-            for item in (state.get("task_results") or [])
-            if isinstance(item, dict)
-        ],
-        "iteration": iteration,
+        "completed_tasks": completed,
+        "task_results": task_results,
+        "check_retry_count": check_retry_count + 1,
         "status": "coding",
         "errors": [
             {
                 "type": reason,
                 "message": (
-                    "; ".join(syntax_feedback + integration_feedback)
+                    "; ".join(
+                        syntax_feedback + validation_feedback + integration_feedback
+                    )
                     or f"retrying current task after {reason}"
                 ),
             }
@@ -262,11 +328,16 @@ def _retry_current_task(state: WorkflowState, *, reason: str) -> dict[str, Any]:
 def _advance_dispatch(state: WorkflowState) -> dict[str, Any]:
     """Record the finished coder task and assign the next one.
 
+    After the final task passes validation, increments ``iteration``
+    once for the completed task queue and moves into the integrating
+    phase so the graph can run the project-wide integration check.
+
     Args:
-        state: Workflow state after a coder attempt.
+        state: Workflow state after a coder attempt that passed syntax
+            and validation.
 
     Returns:
-        Partial state update for the next coder call or review.
+        Partial state update for the next coder call or integration.
     """
     current = dict(state.get("current_task") or {})
     pending = [
@@ -296,28 +367,68 @@ def _advance_dispatch(state: WorkflowState) -> dict[str, Any]:
             "pending_tasks": rest,
             "completed_tasks": completed,
             "task_results": task_results,
+            "check_retry_count": 0,
             "syntax_check_passed": False,
             "syntax_feedback": [],
+            "validation_passed": False,
+            "validation_feedback": [],
             "integration_check_passed": False,
             "integration_feedback": [],
             "status": "coding",
         }
 
+    # Full task queue finished: one iteration increment for this pass.
     iteration = int(state.get("iteration") or 0) + 1
     return {
-        "dispatch_phase": DISPATCH_PHASE_DONE,
-        "current_task": {},
+        "dispatch_phase": DISPATCH_PHASE_INTEGRATING,
+        "current_task": current,
         "pending_tasks": [],
         "completed_tasks": completed,
         "task_results": task_results,
         "coder_result": _aggregate_coder_result(task_results),
         "generated_files": list(state.get("generated_files") or []),
         "file_hashes": dict(state.get("file_hashes") or {}),
+        "check_retry_count": 0,
         "syntax_check_passed": bool(state.get("syntax_check_passed")),
         "syntax_feedback": [],
-        "integration_check_passed": bool(state.get("integration_check_passed")),
+        "validation_passed": bool(state.get("validation_passed")),
+        "validation_feedback": [],
+        "integration_check_passed": False,
         "integration_feedback": [],
         "iteration": iteration,
+        "status": "integrating",
+        "errors": [],
+    }
+
+
+def _finalize_after_integration(state: WorkflowState) -> dict[str, Any]:
+    """Mark the dispatch pass complete after a successful integration check.
+
+    Args:
+        state: Workflow state after integration passed.
+
+    Returns:
+        Partial state update that hands off to the reviewer.
+    """
+    return {
+        "dispatch_phase": DISPATCH_PHASE_DONE,
+        "current_task": {},
+        "pending_tasks": [],
+        "completed_tasks": [str(item) for item in (state.get("completed_tasks") or [])],
+        "task_results": [
+            dict(item)
+            for item in (state.get("task_results") or [])
+            if isinstance(item, dict)
+        ],
+        "coder_result": dict(state.get("coder_result") or {}),
+        "generated_files": list(state.get("generated_files") or []),
+        "file_hashes": dict(state.get("file_hashes") or {}),
+        "syntax_check_passed": bool(state.get("syntax_check_passed")),
+        "syntax_feedback": [],
+        "validation_passed": bool(state.get("validation_passed")),
+        "validation_feedback": [],
+        "integration_check_passed": True,
+        "integration_feedback": [],
         "status": "reviewing",
         "errors": [],
     }
@@ -328,10 +439,12 @@ def dispatcher_node(state: WorkflowState) -> dict[str, Any]:
 
     On the first visit after planning, initializes the task queue. On
     later visits (after each coder call that passed syntax and
-    integration checks), marks the finished task and either dispatches
-    the next task or signals review. Visits after a failed syntax or
-    integration check keep the same task and enrich its description with
-    check feedback so the next coder prompt is tighter.
+    validation), marks the finished task and either dispatches the next
+    task or enters the integrating phase (incrementing ``iteration`` once
+    when the full queue completes). Visits after a failed syntax,
+    validation, or integration check keep the same task, bump
+    ``check_retry_count``, and enrich its description with check feedback
+    so the next coder prompt is tighter.
 
     Args:
         state: Shared workflow state containing ``plan`` and optional
@@ -342,6 +455,20 @@ def dispatcher_node(state: WorkflowState) -> dict[str, Any]:
     """
     phase = str(state.get("dispatch_phase") or "")
     status = str(state.get("status") or "")
+
+    if phase == DISPATCH_PHASE_INTEGRATING:
+        if status == "integration_check_failed":
+            return _retry_current_task(state, reason="integration_check_failed")
+        if state.get("integration_check_passed") or status == "reviewing":
+            return _finalize_after_integration(state)
+        return {
+            "dispatch_phase": DISPATCH_PHASE_INTEGRATING,
+            "current_task": dict(state.get("current_task") or {}),
+            "pending_tasks": list(state.get("pending_tasks") or []),
+            "completed_tasks": list(state.get("completed_tasks") or []),
+            "task_results": list(state.get("task_results") or []),
+            "status": "integrating",
+        }
 
     if phase == DISPATCH_PHASE_RUNNING:
         if status == "coder_failed":
@@ -356,6 +483,8 @@ def dispatcher_node(state: WorkflowState) -> dict[str, Any]:
             }
         if status == "syntax_check_failed":
             return _retry_current_task(state, reason="syntax_check_failed")
+        if status == "validation_failed":
+            return _retry_current_task(state, reason="validation_failed")
         if status == "integration_check_failed":
             return _retry_current_task(state, reason="integration_check_failed")
         return _advance_dispatch(state)
@@ -400,6 +529,7 @@ def dispatcher_node(state: WorkflowState) -> dict[str, Any]:
 __all__ = [
     "DISPATCH_PHASE_DONE",
     "DISPATCH_PHASE_FAILED",
+    "DISPATCH_PHASE_INTEGRATING",
     "DISPATCH_PHASE_RUNNING",
     "dispatcher_node",
     "topological_task_order",
