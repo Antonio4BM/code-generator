@@ -5,6 +5,7 @@ The nodes of the graph should be:
     * dispatcher
     * coder
     * syntax_check
+    * validation
     * integration_check
     * reviewer
     * human gates
@@ -14,7 +15,8 @@ The dispatcher should use the planner plan on the defined state to execute the c
 The coder node should be unique but can be executed according to the dispatcher task.
 The syntax check node should be a deterministic check. In case the syntax check fails, return to dispatcher to improve the dispatcher's prompt.
 The syntax check node should be able to send a feedback defined on the state to improve the prompt of the diapatcher.
-The integration check node should make an heuristic and deteministic check. In case the integration check fails, return to dispatcher to improve the dispatcher's prompt.
+The validation node should compare the coder's created and modified files for the current task against the task description and acceptance criteria. In case validation fails, return to dispatcher with validation feedback. When validation passes, return to dispatcher to continue with the next task.
+The integration check node should make an heuristic and deteministic check only after all tasks have passed syntax check and validation. In case the integration check fails, return to dispatcher to improve the dispatcher's prompt.
 The integration check node should be able to send a feedback defined on the state to improve the prompt of the diapatcher.
 The reviewer should the strucural changes on the plan_diff.
 

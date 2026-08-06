@@ -7,6 +7,7 @@ from codegen_workflow.nodes.integration_check import integration_check_node
 from codegen_workflow.nodes.planner import planner_node
 from codegen_workflow.nodes.reviewer import reviewer_node
 from codegen_workflow.nodes.syntax_check import syntax_check_node
+from codegen_workflow.nodes.validation import validation_node
 
 __all__ = [
     "coder_human_gate",
@@ -17,4 +18,5 @@ __all__ = [
     "reviewer_human_gate",
     "reviewer_node",
     "syntax_check_node",
+    "validation_node",
 ]

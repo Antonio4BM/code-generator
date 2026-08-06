@@ -7,8 +7,10 @@ import copy
 import pytest
 
 from codegen_workflow.routing import (
+    MAX_CHECK_RETRIES,
     MAX_ITERATIONS,
     STATUS_MAX_ITERATIONS,
+    check_retry_limit_reached,
     iteration_limit_reached,
     route_after_coder_gate,
     route_after_dispatcher,
@@ -17,24 +19,25 @@ from codegen_workflow.routing import (
     route_after_planner,
     route_after_reviewer_gate,
     route_after_syntax_check,
+    route_after_validation,
     status_for_terminal_gate,
     validate_max_iterations,
 )
 
 
 def test_max_iterations_constant() -> None:
-    """MAX_ITERATIONS must be exactly 4."""
-    assert MAX_ITERATIONS == 4
+    """MAX_ITERATIONS must be exactly 15."""
+    assert MAX_ITERATIONS == 15
 
 
 def test_validate_max_iterations_range() -> None:
     """max_iterations must stay within the approved positive range."""
     assert validate_max_iterations(1) == 1
-    assert validate_max_iterations(10) == 10
+    assert validate_max_iterations(15) == 15
     with pytest.raises(ValueError):
         validate_max_iterations(0)
     with pytest.raises(ValueError):
-        validate_max_iterations(11)
+        validate_max_iterations(16)
 
 
 def test_route_after_initialize_success() -> None:
@@ -81,6 +84,20 @@ def test_dispatcher_routes_to_coder_while_running() -> None:
     )
 
 
+def test_dispatcher_routes_to_integration_when_integrating() -> None:
+    """Completed task queue routes to integration check before review."""
+    assert (
+        route_after_dispatcher(
+            {
+                "dispatch_phase": "integrating",
+                "status": "integrating",
+                "current_task": {"id": "T1"},
+            }
+        )
+        == "integration_check"
+    )
+
+
 def test_dispatcher_routes_to_reviewer_when_done() -> None:
     """Completed dispatch routes to the reviewer."""
     assert (
@@ -122,8 +139,8 @@ def test_planner_routes_to_end_on_failure() -> None:
     )
 
 
-def test_syntax_check_pass_routes_to_integration_check() -> None:
-    """Successful syntax check continues to integration check."""
+def test_syntax_check_pass_routes_to_validation() -> None:
+    """Successful syntax check continues to per-task validation."""
     assert (
         route_after_syntax_check(
             {
@@ -132,7 +149,7 @@ def test_syntax_check_pass_routes_to_integration_check() -> None:
                 "status": "syntax_ok",
             }
         )
-        == "integration_check"
+        == "validation"
     )
 
 
@@ -144,16 +161,17 @@ def test_syntax_check_fail_routes_to_dispatcher() -> None:
                 "syntax_check_passed": False,
                 "syntax_feedback": ["app.py:1:1: invalid syntax"],
                 "status": "syntax_check_failed",
-                "iteration": 1,
-                "max_iterations": 4,
+                "iteration": 0,
+                "check_retry_count": 1,
+                "max_iterations": 15,
             }
         )
         == "dispatcher"
     )
 
 
-def test_syntax_check_fail_at_limit_ends() -> None:
-    """Syntax-check retries stop at the iteration limit."""
+def test_syntax_check_fail_still_routes_when_iteration_high() -> None:
+    """Check failures do not consume the full-pass iteration budget."""
     assert (
         route_after_syntax_check(
             {
@@ -162,14 +180,58 @@ def test_syntax_check_fail_at_limit_ends() -> None:
                 "status": "syntax_check_failed",
                 "iteration": MAX_ITERATIONS,
                 "max_iterations": MAX_ITERATIONS,
+                "check_retry_count": 0,
             }
         )
-        == "__end__"
+        == "dispatcher"
+    )
+
+
+def test_validation_pass_routes_to_dispatcher() -> None:
+    """Successful validation returns to the dispatcher for the next task."""
+    assert (
+        route_after_validation(
+            {
+                "validation_passed": True,
+                "validation_feedback": [],
+                "status": "validation_ok",
+            }
+        )
+        == "dispatcher"
+    )
+
+
+def test_validation_fail_routes_to_dispatcher() -> None:
+    """Failed validation returns feedback to the dispatcher."""
+    assert (
+        route_after_validation(
+            {
+                "validation_passed": False,
+                "validation_feedback": ["Missing required endpoint"],
+                "status": "validation_failed",
+                "iteration": 0,
+                "check_retry_count": 2,
+                "max_iterations": 15,
+            }
+        )
+        == "dispatcher"
+    )
+
+
+def test_check_retry_limit_helper() -> None:
+    """Check-retry budget is independent of the full-pass iteration counter."""
+    assert check_retry_limit_reached({"check_retry_count": 0}) is False
+    assert check_retry_limit_reached({"check_retry_count": MAX_CHECK_RETRIES}) is True
+    assert (
+        iteration_limit_reached(
+            {"iteration": 0, "max_iterations": MAX_ITERATIONS, "check_retry_count": 99}
+        )
+        is False
     )
 
 
 def test_integration_check_pass_routes_to_dispatcher() -> None:
-    """Successful integration check returns to the dispatcher."""
+    """Successful integration check returns to the dispatcher to finalize."""
     assert (
         route_after_integration_check(
             {
@@ -276,6 +338,7 @@ def test_routing_functions_do_not_mutate_state() -> None:
         "workflow_id": "wf",
         "workspace_path": "/tmp/wf",
         "syntax_check_passed": True,
+        "validation_passed": True,
         "integration_check_passed": True,
     }
     snapshot = copy.deepcopy(original)
@@ -283,5 +346,6 @@ def test_routing_functions_do_not_mutate_state() -> None:
     route_after_coder_gate(original)  # type: ignore[arg-type]
     route_after_initialize(original)  # type: ignore[arg-type]
     route_after_syntax_check(original)  # type: ignore[arg-type]
+    route_after_validation(original)  # type: ignore[arg-type]
     route_after_integration_check(original)  # type: ignore[arg-type]
     assert original == snapshot

@@ -101,7 +101,7 @@ def test_ticket_mapped_to_user_request(
 
 
 def test_optional_bounded_max_iterations(client: TestClient) -> None:
-    """Optional max_iterations within 1..4 is accepted."""
+    """Optional max_iterations within 1..15 is accepted."""
     response = client.post(
         "/run-ticket",
         json={"ticket": "Build a hello CLI", "max_iterations": 2},
@@ -120,7 +120,7 @@ def test_invalid_iteration_limits_rejected(client: TestClient) -> None:
     ).status_code == 422
     assert client.post(
         "/run-ticket",
-        json={"ticket": "Build a hello CLI", "max_iterations": 5},
+        json={"ticket": "Build a hello CLI", "max_iterations": 16},
     ).status_code == 422
 
 

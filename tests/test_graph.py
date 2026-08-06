@@ -12,6 +12,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
 from codegen_workflow.graph import build_graph, create_workflow, run_config_for_thread
+from codegen_workflow.nodes.validation import validation_node
 from codegen_workflow.revision import plan_diff_payload
 from codegen_workflow.routing import MAX_ITERATIONS, STATUS_INVALID_INPUT, STATUS_MAX_ITERATIONS
 from codegen_workflow.workspace import create_workflow_id, initialize_workspace_node
@@ -129,12 +130,18 @@ def _mock_reviewer(state: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _mock_validation(state: dict[str, Any]) -> dict[str, Any]:
+    """Run deterministic validation only (no live LLM) in graph tests."""
+    return validation_node(state, skip_llm=True)
+
+
 def _graph(tmp_path: Path, **overrides: Any):
     """Build a test graph with mocked agents."""
     return build_graph(
         checkpointer=InMemorySaver(),
         planner=overrides.get("planner", _mock_planner),
         coder=overrides.get("coder", _mock_coder),
+        validation=overrides.get("validation", _mock_validation),
         reviewer=overrides.get("reviewer", _mock_reviewer),
         workspace_base_dir=tmp_path,
     )
@@ -577,22 +584,24 @@ def test_successful_end_to_end_with_mocked_agents(tmp_path: Path) -> None:
 
 
 def test_coder_cannot_bypass_reviewer(tmp_path: Path) -> None:
-    """Compiled graph sends coder through syntax/integration before review."""
+    """Compiled graph sends coder through syntax/validation before review."""
     graph = _graph(tmp_path)
     drawable = graph.get_graph()
     edge_pairs = {(edge.source, edge.target) for edge in drawable.edges}
     assert ("coder", "syntax_check") in edge_pairs
     assert ("coder", "dispatcher") not in edge_pairs
     assert ("coder", "reviewer") not in edge_pairs
-    assert ("syntax_check", "integration_check") in edge_pairs
+    assert ("syntax_check", "validation") in edge_pairs
     assert ("syntax_check", "dispatcher") in edge_pairs
+    assert ("validation", "dispatcher") in edge_pairs
+    assert ("dispatcher", "integration_check") in edge_pairs
     assert ("integration_check", "dispatcher") in edge_pairs
     assert ("planner", "dispatcher") in edge_pairs or any(
         edge.source == "planner" for edge in drawable.edges
     )
     assert ("reviewer", "reviewer_human_gate") in edge_pairs
     assert ("coder_human_gate", "reviewer") not in edge_pairs
-
+    assert ("syntax_check", "integration_check") not in edge_pairs
 
 def test_reviewer_cannot_bypass_human_gate(tmp_path: Path) -> None:
     """Reviewer always flows into the reviewer human gate."""

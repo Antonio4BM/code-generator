@@ -934,6 +934,77 @@ def check_stub_markers(candidate: Path, files: list[str]) -> list[str]:
     return feedback
 
 
+def check_frontend_crud_completeness(
+    candidate: Path,
+    files: list[str],
+    plan: dict[str, Any] | None,
+) -> list[str]:
+    """Require full user/device UI CRUD when the plan asks for it.
+
+    Args:
+        candidate: Absolute candidate directory.
+        files: Relative project file paths.
+        plan: Optional planner plan dictionary.
+
+    Returns:
+        Feedback when the UI is missing required CRUD operations.
+    """
+    if not plan or not isinstance(plan, dict):
+        return []
+
+    requirement_bits: list[str] = [str(plan.get("objective") or "")]
+    for key in ("stories", "tasks", "epics"):
+        for item in plan.get(key) or []:
+            if not isinstance(item, dict):
+                continue
+            requirement_bits.append(str(item.get("title") or ""))
+            requirement_bits.append(str(item.get("description") or ""))
+            for criterion in item.get("acceptance_criteria") or []:
+                requirement_bits.append(str(criterion))
+    requirements = " ".join(requirement_bits).lower()
+    if "user" not in requirements or "device" not in requirements:
+        return []
+    if not any(
+        token in requirements
+        for token in ("create", "update", "delete", "crud", "frontend", "ui")
+    ):
+        return []
+
+    ui_files = [
+        path
+        for path in files
+        if Path(path).suffix.lower() in {".html", ".js", ".css"}
+    ]
+    if not ui_files:
+        return []
+
+    contents: dict[str, str] = {}
+    for relative in ui_files:
+        text = _read_text(candidate, relative)
+        if text:
+            contents[relative] = text
+    if not contents:
+        return []
+
+    # Reuse the validation CRUD requirements against a synthetic task that
+    # asks for full user+device CRUD so incomplete packaged apps fail here.
+    from codegen_workflow.nodes.validation import collect_crud_requirement_feedback
+
+    synthetic_task = {
+        "title": "Frontend user and device management",
+        "description": "UI CRUD for users and devices",
+        "acceptance_criteria": [
+            "creating, updating, and deleting users",
+            "creating, updating, and deleting devices",
+        ],
+        "files": ui_files,
+    }
+    return collect_crud_requirement_feedback(
+        current_task=synthetic_task,
+        file_contents=contents,
+    )
+
+
 def collect_integration_feedback(
     candidate: Path,
     *,
@@ -970,6 +1041,11 @@ def collect_integration_feedback(
     # Soft stub detection for any project with sources.
     feedback.extend(check_stub_markers(candidate, project_files))
 
+    # Fail incomplete user/device admin UIs before packaging.
+    feedback.extend(
+        check_frontend_crud_completeness(candidate, project_files, plan)
+    )
+
     # Deduplicate while preserving order.
     seen: set[str] = set()
     unique: list[str] = []
@@ -992,7 +1068,8 @@ def integration_check_node(state: WorkflowState) -> dict[str, Any]:
     the dispatcher to fold into the next coder prompt.
 
     Args:
-        state: Shared workflow state after a successful syntax check.
+        state: Shared workflow state after every plan task has passed
+            syntax check and per-task validation.
 
     Returns:
         Partial state update with ``integration_check_passed``,
@@ -1058,6 +1135,7 @@ def integration_check_node(state: WorkflowState) -> dict[str, Any]:
 
 __all__ = [
     "check_api_path_alignment",
+    "check_frontend_crud_completeness",
     "check_html_asset_references",
     "check_javascript_imports",
     "check_manifest_files",

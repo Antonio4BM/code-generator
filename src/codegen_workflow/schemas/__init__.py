@@ -13,6 +13,7 @@ from codegen_workflow.schemas.plan import (
     validate_plan,
 )
 from codegen_workflow.schemas.review import ReviewFinding, ReviewReport
+from codegen_workflow.schemas.validation import ValidationReport
 
 __all__ = [
     "CoderResult",
@@ -26,6 +27,7 @@ __all__ = [
     "ReviewFinding",
     "ReviewReport",
     "UserStory",
+    "ValidationReport",
     "collect_plan_validation_errors",
     "validate_plan",
 ]

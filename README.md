@@ -82,7 +82,7 @@ With the server running, open `/` and submit a ticket. When the workflow pauses 
 |--------|------|---------|
 | `GET` | `/health` | Liveness probe |
 | `GET` | `/ready` | Readiness checks (no LLM call) |
-| `POST` | `/run-ticket` | Start a workflow from `{ "ticket": "...", "max_iterations": 1-4 }` |
+| `POST` | `/run-ticket` | Start a workflow from `{ "ticket": "...", "max_iterations": 1-15 }` |
 | `POST` | `/runs/{workflow_id}/decision` | Resume with `{ "decision": "approve\|request_changes\|abort", "feedback": "..." }` |
 | `GET` | `/runs/{workflow_id}` | Current run status |
 | `GET` | `/runs/{workflow_id}/trace` | Redacted intermediate trace |

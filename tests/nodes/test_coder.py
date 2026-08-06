@@ -841,3 +841,156 @@ def test_coder_prompt_includes_documentation_guidance() -> None:
     assert "Overview" in prompt
     assert "Install" in prompt
     assert "Run" in prompt
+
+
+def test_feedback_patch_prompt_on_check_retry() -> None:
+    """Check retries use feedback_patch mode with check feedback in the prompt."""
+    from codegen_workflow.nodes.coder import build_coder_prompt, select_coder_mode
+    from codegen_workflow.schemas.plan import ProjectPlan
+
+    plan = ProjectPlan.model_validate(_valid_plan_dict())
+    mode = select_coder_mode(
+        {"check_retry_count": 2, "plan": plan.model_dump()},
+        existing_files=["src/demo_app/main.py"],
+    )
+    assert mode == "feedback_patch"
+
+    prompt = build_coder_prompt(
+        user_request="Build demo",
+        plan=plan,
+        iteration=0,
+        existing_files=["README.md", "src/demo_app/main.py"],
+        findings=[("validation_0", "main() must return 0")],
+        mode="feedback_patch",
+        check_retry_count=2,
+        patch_targets=["src/demo_app/main.py"],
+        check_feedback=["main() must return 0"],
+        patch_file_contents={
+            "src/demo_app/main.py": "def main():\n    return 'stale'\n",
+        },
+        current_task={
+            "id": "T2",
+            "story_id": "S1",
+            "title": "Implement source module",
+            "description": "Implement main.py\n\nTask validation failed...",
+            "task_type": "source",
+            "dependencies": ["T1"],
+            "files": ["src/demo_app/main.py"],
+            "acceptance_criteria": ["main.py exposes main()."],
+        },
+    )
+    assert "Feedback patch" in prompt
+    assert "check_retry_count=2" in prompt
+    assert "src/demo_app/main.py" in prompt
+    assert "main() must return 0" in prompt
+    assert "Current patch-target file contents" in prompt
+    assert "return 'stale'" in prompt
+    assert "Do NOT delete or recreate" in prompt
+    assert "previous patch did NOT resolve" in prompt
+    assert "Forced rewrite" not in prompt
+
+
+def test_check_retry_patches_existing_files_in_place(
+    workspace: tuple[str, Path],
+) -> None:
+    """On check_retry_count>0 the coder patches existing files without clearing."""
+    _, root = workspace
+    candidate = root / "candidate"
+    (candidate / "src" / "demo_app").mkdir(parents=True)
+    target = candidate / "src" / "demo_app" / "main.py"
+    original = "def main():\n    return 'stale'\n"
+    target.write_text(original, encoding="utf-8")
+    (candidate / "README.md").write_text("# keep\n", encoding="utf-8")
+
+    llm = ScriptedLLM(
+        [
+            AIMessage(
+                content="",
+                tool_calls=[
+                    _tool_call("read_file", {"path": "src/demo_app/main.py"}, "r1"),
+                    _tool_call(
+                        "write_file",
+                        {
+                            "path": "src/demo_app/main.py",
+                            "content": "def main():\n    return 0\n",
+                        },
+                        "w1",
+                    ),
+                ],
+            ),
+            AIMessage(content="Patched main.py after validation failure."),
+        ]
+    )
+    result = coder_node(
+        {
+            "user_request": "Build demo_app",
+            "plan": _valid_plan_dict(),
+            "workspace_path": str(root),
+            "iteration": 0,
+            "check_retry_count": 1,
+            "dispatch_phase": "running",
+            "current_task": {
+                "id": "T2",
+                "story_id": "S1",
+                "title": "Implement source module",
+                "description": (
+                    "Implement main.py\n\nTask validation failed. Fix main()."
+                ),
+                "task_type": "source",
+                "dependencies": ["T1"],
+                "files": ["src/demo_app/main.py"],
+                "acceptance_criteria": ["main.py exposes main() returning 0."],
+            },
+            "coder_result": {
+                "summary": "prior",
+                "created_files": ["src/demo_app/main.py"],
+                "modified_files": [],
+            },
+            "validation_feedback": ["main() must return 0"],
+            "syntax_feedback": [],
+            "integration_feedback": [],
+            "feedback_history": [],
+            "max_iterations": 15,
+        },
+        llm=llm,
+    )
+
+    assert result["status"] == "reviewing"
+    assert target.read_text(encoding="utf-8") == "def main():\n    return 0\n"
+    assert "src/demo_app/main.py" in result["coder_result"]["modified_files"]
+    # Existing files must survive; no wipe-and-recreate.
+    assert (candidate / "README.md").read_text(encoding="utf-8") == "# keep\n"
+    assert target.exists()
+
+
+def test_collect_patch_targets_prefers_task_files() -> None:
+    """Patch targets come from the active task files list first."""
+    from codegen_workflow.nodes.coder import collect_patch_targets
+
+    targets = collect_patch_targets(
+        current_task={
+            "id": "T2",
+            "story_id": "S1",
+            "title": "Implement source module",
+            "description": "Implement main.py",
+            "task_type": "source",
+            "dependencies": [],
+            "files": ["src/demo_app/main.py"],
+            "acceptance_criteria": ["main exists"],
+        },
+        coder_result={"created_files": ["other.py"], "modified_files": []},
+        existing_files=["src/demo_app/main.py", "other.py"],
+    )
+    assert targets == ["src/demo_app/main.py"]
+
+
+def test_extract_findings_includes_validation_feedback() -> None:
+    """Validation feedback becomes coder findings on check retries."""
+    findings = extract_findings(
+        {
+            "validation_feedback": ["Add create-device controls"],
+            "syntax_feedback": [],
+            "integration_feedback": [],
+        }
+    )
+    assert findings == [("validation_0", "Add create-device controls")]

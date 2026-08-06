@@ -13,22 +13,29 @@ from typing import Any, Literal, cast
 
 from codegen_workflow.state import WorkflowState
 
-# Hard upper bound on coder iterations in the coder-review loop.
-MAX_ITERATIONS = 4
+# Hard upper bound on completed full task-queue passes (and human revision
+# loops). Check-stage retries do not consume this budget.
+MAX_ITERATIONS = 15
 
 # Approved inclusive range for ``max_iterations`` overrides.
 MIN_MAX_ITERATIONS = 1
-MAX_MAX_ITERATIONS = 10
+MAX_MAX_ITERATIONS = 15
+
+# Hard upper bound on syntax/validation/integration retries for the
+# current task within one dispatch pass.
+MAX_CHECK_RETRIES = 15
 
 # Explicit terminal / lifecycle statuses used by the workflow.
 STATUS_INVALID_INPUT = "invalid_input"
 STATUS_PLANNER_FAILED = "planner_failed"
 STATUS_CODER_FAILED = "coder_failed"
 STATUS_SYNTAX_CHECK_FAILED = "syntax_check_failed"
+STATUS_VALIDATION_FAILED = "validation_failed"
 STATUS_INTEGRATION_CHECK_FAILED = "integration_check_failed"
 STATUS_REVIEWER_FAILED = "reviewer_failed"
 STATUS_ABORTED = "aborted"
 STATUS_MAX_ITERATIONS = "max_iterations_reached"
+STATUS_CHECK_RETRIES_EXHAUSTED = "check_retries_exhausted"
 STATUS_PACKAGING_FAILED = "packaging_failed"
 STATUS_COMPLETED = "completed"
 
@@ -37,8 +44,9 @@ InitNext = Literal["planner", "__end__"]
 CoderGateNext = Literal["reviewer", "planner", "__end__"]
 ReviewerGateNext = Literal["package_project", "planner", "__end__"]
 PlannerNext = Literal["dispatcher", "__end__"]
-DispatcherNext = Literal["coder", "reviewer", "__end__"]
-SyntaxCheckNext = Literal["integration_check", "dispatcher", "__end__"]
+DispatcherNext = Literal["coder", "integration_check", "reviewer", "__end__"]
+SyntaxCheckNext = Literal["validation", "dispatcher", "__end__"]
+ValidationNext = Literal["dispatcher", "__end__"]
 IntegrationCheckNext = Literal["dispatcher", "__end__"]
 
 
@@ -80,7 +88,10 @@ def _decision_value(raw: Mapping[str, object] | None) -> str:
 
 
 def iteration_limit_reached(state: Mapping[str, Any]) -> bool:
-    """Return whether the workflow has exhausted its iteration budget.
+    """Return whether the workflow has exhausted its full-pass budget.
+
+    ``iteration`` counts completed task-queue passes (and revision loops),
+    not per-task syntax/validation retries.
 
     Args:
         state: Current workflow state.
@@ -92,6 +103,19 @@ def iteration_limit_reached(state: Mapping[str, Any]) -> bool:
     iteration = int(state.get("iteration") or 0)
     max_iterations = int(state.get("max_iterations") or MAX_ITERATIONS)
     return iteration >= max_iterations
+
+
+def check_retry_limit_reached(state: Mapping[str, Any]) -> bool:
+    """Return whether the current task has exhausted check-stage retries.
+
+    Args:
+        state: Current workflow state.
+
+    Returns:
+        True when ``check_retry_count`` is greater than or equal to
+        :data:`MAX_CHECK_RETRIES`.
+    """
+    return int(state.get("check_retry_count") or 0) >= MAX_CHECK_RETRIES
 
 
 def route_after_initialize(state: WorkflowState) -> InitNext:
@@ -145,8 +169,10 @@ def route_after_dispatcher(state: WorkflowState) -> DispatcherNext:
         state: Current workflow state after the dispatcher node.
 
     Returns:
-        ``\"coder\"`` when a task is ready, ``\"reviewer\"`` when every
-        task in the pass is done, otherwise ``\"__end__\"``.
+        ``\"coder\"`` when a task is ready, ``\"integration_check\"``
+        when every task in the pass passed syntax and validation,
+        ``\"reviewer\"`` when the dispatch pass is fully done after
+        integration, otherwise ``\"__end__\"``.
     """
     status = str(state.get("status") or "")
     phase = str(state.get("dispatch_phase") or "")
@@ -156,12 +182,15 @@ def route_after_dispatcher(state: WorkflowState) -> DispatcherNext:
         STATUS_PLANNER_FAILED,
         STATUS_INVALID_INPUT,
         STATUS_MAX_ITERATIONS,
+        STATUS_CHECK_RETRIES_EXHAUSTED,
         "failed",
         "error",
     }:
         return "__end__"
     if phase == "failed":
         return "__end__"
+    if status == "integrating" or phase == "integrating":
+        return "integration_check"
     if status == "reviewing" or phase == "done":
         return "reviewer"
     if status == "coding" or phase == "running":
@@ -176,13 +205,34 @@ def route_after_syntax_check(state: WorkflowState) -> SyntaxCheckNext:
         state: Current workflow state after ``syntax_check``.
 
     Returns:
-        ``\"integration_check\"`` on success, ``\"dispatcher\"`` when
-        syntax fails and retries remain, otherwise ``\"__end__\"``.
+        ``\"validation\"`` on success, ``\"dispatcher\"`` when syntax
+        fails (dispatcher owns retry vs exhaustion), otherwise
+        ``\"__end__\"``.
     """
     if state.get("syntax_check_passed"):
-        return "integration_check"
-    if iteration_limit_reached(state):
+        return "validation"
+    status = str(state.get("status") or "")
+    if status in {STATUS_INVALID_INPUT, STATUS_CODER_FAILED, "failed", "error"}:
         return "__end__"
+    return "dispatcher"
+
+
+def route_after_validation(state: WorkflowState) -> ValidationNext:
+    """Route after the per-task validation node.
+
+    Both pass and fail return to the dispatcher so it can either advance
+    to the next task, retry the current task with ``validation_feedback``,
+    or terminate when check retries are exhausted.
+
+    Args:
+        state: Current workflow state after ``validation``.
+
+    Returns:
+        ``\"dispatcher\"`` when work should continue, otherwise
+        ``\"__end__\"``.
+    """
+    if state.get("validation_passed"):
+        return "dispatcher"
     status = str(state.get("status") or "")
     if status in {STATUS_INVALID_INPUT, STATUS_CODER_FAILED, "failed", "error"}:
         return "__end__"
@@ -192,9 +242,11 @@ def route_after_syntax_check(state: WorkflowState) -> SyntaxCheckNext:
 def route_after_integration_check(state: WorkflowState) -> IntegrationCheckNext:
     """Route after the integration-check node.
 
-    Successful and failed checks both return to the dispatcher so it can
-    either advance the task queue or retry the current task with
-    ``integration_feedback``. Exhausted iteration budgets terminate.
+    Integration runs only after every plan task has passed syntax and
+    validation. Both pass and fail return to the dispatcher so it can
+    either finalize the pass for review, retry with
+    ``integration_feedback``, or terminate when check retries are
+    exhausted.
 
     Args:
         state: Current workflow state after ``integration_check``.
@@ -205,8 +257,6 @@ def route_after_integration_check(state: WorkflowState) -> IntegrationCheckNext:
     """
     if state.get("integration_check_passed"):
         return "dispatcher"
-    if iteration_limit_reached(state):
-        return "__end__"
     status = str(state.get("status") or "")
     if status in {STATUS_INVALID_INPUT, STATUS_CODER_FAILED, "failed", "error"}:
         return "__end__"

@@ -9,6 +9,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
 from codegen_workflow.graph import build_graph
+from codegen_workflow.nodes.validation import validation_node
 
 
 def _mock_planner(state: dict[str, Any]) -> dict[str, Any]:
@@ -37,11 +38,19 @@ def _mock_coder(state: dict[str, Any]) -> dict[str, Any]:
     return {
         "generated_files": ["hello.py"],
         "file_hashes": {"hello.py": "abc"},
-        "coder_result": {"summary": f"iteration {iteration}"},
+        "coder_result": {
+            "summary": f"iteration {iteration}",
+            "created_files": ["hello.py"],
+            "modified_files": [],
+        },
         "iteration": iteration,
         "status": "reviewing",
     }
 
+
+def _mock_validation(state: dict[str, Any]) -> dict[str, Any]:
+    """Run deterministic validation only (no live LLM) in interrupt tests."""
+    return validation_node(state, skip_llm=True)
 
 
 def _mock_reviewer(state: dict[str, Any]) -> dict[str, Any]:
@@ -65,11 +74,11 @@ def _build(tmp_path: Path):
         checkpointer=checkpointer,
         planner=_mock_planner,
         coder=_mock_coder,
+        validation=_mock_validation,
         reviewer=_mock_reviewer,
         workspace_base_dir=tmp_path,
     )
     return graph, checkpointer
-
 
 def test_state_persists_across_interrupt(tmp_path: Path) -> None:
     """Checkpointed state remains available after a human-gate interrupt."""

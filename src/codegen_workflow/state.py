@@ -8,6 +8,9 @@ State invariants:
 - ``workflow_id`` and ``workspace_path`` are immutable after initialization.
 - ``iteration`` increments once when the dispatcher finishes a full
   task-dispatch attempt (all plan tasks for that pass).
+- ``check_retry_count`` tracks syntax/validation/integration retries for
+  the active task and resets when the dispatcher advances to the next
+  task; it does not affect ``iteration``.
 - ``feedback_history`` is append-only.
 - Agent nodes return partial state updates only.
 - ``plan`` is always the authoritative complete project plan.
@@ -15,10 +18,12 @@ State invariants:
   and stay available through review; a new ``change_request``
   clears stale revision fields before the next planner revision.
 - ``current_task`` is set by the dispatcher for the active coder call.
-- ``syntax_check_passed`` / ``integration_check_passed`` flag whether
-  the latest deterministic check stages succeeded.
-- ``syntax_feedback`` / ``integration_feedback`` carry repair hints back
-  to the dispatcher when a check fails.
+- ``syntax_check_passed`` / ``validation_passed`` /
+  ``integration_check_passed`` flag whether the latest check stages
+  succeeded.
+- ``syntax_feedback`` / ``validation_feedback`` /
+  ``integration_feedback`` carry repair hints back to the dispatcher
+  when a check fails.
 """
 
 from __future__ import annotations
@@ -50,6 +55,9 @@ class WorkflowState(TypedDict, total=False):
         coder_result: Structured summary from the latest coder iteration.
         syntax_check_passed: Whether the latest syntax check succeeded.
         syntax_feedback: Repair hints when syntax checking fails.
+        validation_passed: Whether the latest per-task validation
+            succeeded.
+        validation_feedback: Repair hints when task validation fails.
         integration_check_passed: Whether the latest integration check
             succeeded.
         integration_feedback: Repair hints when integration checking
@@ -58,8 +66,11 @@ class WorkflowState(TypedDict, total=False):
         feedback_history: Append-only log of human gate decisions.
         coder_human_decision: Latest decision from the coder human gate.
         reviewer_human_decision: Latest decision from the reviewer gate.
-        iteration: Number of completed dispatcher/coder attempts.
-        max_iterations: Hard upper bound on coder iterations.
+        iteration: Number of completed full task-queue dispatch passes.
+        max_iterations: Hard upper bound on full dispatch passes /
+            revision loops.
+        check_retry_count: Syntax/validation/integration retries for the
+            active task within the current pass.
         status: Current workflow lifecycle status string.
         artifact_path: Path to the final ZIP archive when packaged.
         artifact_hash: SHA-256 digest of the packaged archive.
@@ -85,6 +96,8 @@ class WorkflowState(TypedDict, total=False):
     coder_result: dict[str, Any]
     syntax_check_passed: bool
     syntax_feedback: list[str]
+    validation_passed: bool
+    validation_feedback: list[str]
     integration_check_passed: bool
     integration_feedback: list[str]
     review_report: dict[str, Any]
@@ -93,6 +106,7 @@ class WorkflowState(TypedDict, total=False):
     reviewer_human_decision: dict[str, Any]
     iteration: int
     max_iterations: int
+    check_retry_count: int
     status: str
     artifact_path: str | None
     artifact_hash: str | None

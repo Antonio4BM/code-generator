@@ -44,6 +44,8 @@ DEFAULT_CODER_MODEL = os.environ.get("CODER_MODEL", "gpt-4o-mini")
 MAX_TOOL_CALLS_PER_ITERATION = 80
 MAX_MODEL_RETRIES = 3
 MAX_CODER_ITERATIONS = MAX_ITERATIONS
+_MAX_PATCH_CONTEXT_CHARS = 8_000
+_MAX_PATCH_CONTEXT_FILES = 6
 
 SYSTEM_PROMPT = """\
 You are the coder for a greenfield code-generation workflow.
@@ -111,14 +113,19 @@ Process:
    full-app wiring and README documentation.
 4. For implementation_revision, read existing files first and make
    targeted changes for the assigned task while preserving the plan.
-5. For plan_revision, reconcile only the assigned task files with the
+5. For feedback_patch (check-retry), KEEP existing files. The prompt
+   already includes current file contents and check feedback. Apply a
+   concrete write_file fix for the named defect (different from the
+   previous failed attempt). Prefer minimal edits. Only create a missing
+   required task file.
+6. For plan_revision, reconcile only the assigned task files with the
    revised plan unless no task is assigned, in which case reconcile the
    full manifest.
-6. Address reviewer findings and human feedback only when they affect
+7. Address reviewer findings and human feedback only when they affect
    the assigned task files.
-7. Call resolve_feedback(finding_id, resolution) only after making the
+8. Call resolve_feedback(finding_id, resolution) only after making the
    corresponding file changes.
-8. When finished, stop calling tools and reply with a short plain-text
+9. When finished, stop calling tools and reply with a short plain-text
    summary of what you did for this task.
 """
 
@@ -131,14 +138,118 @@ def select_coder_mode(state: WorkflowState, existing_files: list[str]) -> str:
         existing_files: Relative paths already present under candidate/.
 
     Returns:
-        One of ``initial_generation``, ``implementation_revision``, or
-        ``plan_revision``.
+        One of ``initial_generation``, ``implementation_revision``,
+        ``plan_revision``, or ``feedback_patch``.
     """
+    if int(state.get("check_retry_count") or 0) > 0:
+        return "feedback_patch" if existing_files else "initial_generation"
     if not existing_files:
         return "initial_generation"
     if state.get("previous_plan") and state.get("plan_diff"):
         return "plan_revision"
     return "implementation_revision"
+
+
+def _normalize_path(path: str) -> str:
+    """Normalize a relative path to posix form without a leading ``./``."""
+    return path.replace("\\", "/").lstrip("./")
+
+
+def collect_patch_targets(
+    *,
+    current_task: dict[str, Any] | ImplementationTask | None,
+    coder_result: dict[str, Any] | None,
+    existing_files: list[str],
+) -> list[str]:
+    """Decide which relative paths should be patched on a check retry.
+
+    Prefers the dispatcher task ``files`` list. Falls back to files the
+    previous coder attempt claimed to create or modify when they still
+    exist on disk.
+
+    Args:
+        current_task: Active dispatcher task payload.
+        coder_result: Latest coder result, if any.
+        existing_files: Relative paths currently in the candidate tree.
+
+    Returns:
+        Ordered unique relative paths to patch.
+    """
+    existing = {_normalize_path(path) for path in existing_files}
+    task = _normalize_task(current_task)
+    targets: list[str] = []
+    seen: set[str] = set()
+
+    if task is not None:
+        for raw in task.files:
+            path = _normalize_path(str(raw))
+            if path and path not in seen:
+                seen.add(path)
+                targets.append(path)
+
+    if not targets and isinstance(coder_result, dict):
+        for key in ("created_files", "modified_files"):
+            for raw in coder_result.get(key) or []:
+                path = _normalize_path(str(raw))
+                if path and path in existing and path not in seen:
+                    seen.add(path)
+                    targets.append(path)
+
+    return targets
+
+
+def collect_check_feedback(state: WorkflowState) -> list[str]:
+    """Collect syntax/validation/integration feedback for check retries.
+
+    Args:
+        state: Current workflow state.
+
+    Returns:
+        Ordered unique non-empty feedback strings.
+    """
+    seen: set[str] = set()
+    items: list[str] = []
+    for key in ("syntax_feedback", "validation_feedback", "integration_feedback"):
+        for raw in state.get(key) or []:
+            text = str(raw).strip()
+            if not text or text in seen:
+                continue
+            seen.add(text)
+            items.append(text)
+    return items
+
+
+def load_patch_file_contents(
+    tools: WorkspaceFileTools,
+    targets: list[str],
+    *,
+    max_files: int = _MAX_PATCH_CONTEXT_FILES,
+    max_chars: int = _MAX_PATCH_CONTEXT_CHARS,
+) -> dict[str, str]:
+    """Load current on-disk contents for feedback-patch targets.
+
+    Args:
+        tools: Workspace toolkit scoped to the candidate root.
+        targets: Relative paths to include.
+        max_files: Maximum number of files to embed.
+        max_chars: Per-file character budget before truncation.
+
+    Returns:
+        Mapping of relative path → file text for prompt context.
+    """
+    contents: dict[str, str] = {}
+    for path in targets[:max_files]:
+        normalized = _normalize_path(path)
+        if not normalized:
+            continue
+        try:
+            text = tools.read_file(normalized)
+        except Exception:  # noqa: BLE001 - missing/unreadable files are omitted
+            continue
+        if len(text) > max_chars:
+            text = text[:max_chars] + "\n... [truncated]"
+        contents[normalized] = text
+    return contents
 
 
 class ToolCallingModel(Protocol):
@@ -275,6 +386,11 @@ def extract_findings(state: WorkflowState) -> list[tuple[str, str]]:
         if text:
             add(f"syntax_{index}", text)
 
+    for index, item in enumerate(state.get("validation_feedback") or []):
+        text = str(item).strip()
+        if text:
+            add(f"validation_{index}", text)
+
     for index, item in enumerate(state.get("integration_feedback") or []):
         text = str(item).strip()
         if text:
@@ -403,6 +519,28 @@ def _manifest_for_task(
     return scoped or list(plan.file_manifest)
 
 
+def _is_frontend_task(task: ImplementationTask) -> bool:
+    """Return whether a task primarily implements frontend UI behavior.
+
+    Args:
+        task: Dispatcher-assigned implementation task.
+
+    Returns:
+        True when files/title/description indicate HTML/JS UI work.
+    """
+    normalized = {path.replace("\\", "/").lower() for path in task.files}
+    if any(
+        path.endswith((".html", ".js", ".css")) or path in {"script.js", "styles.css"}
+        for path in normalized
+    ):
+        return True
+    haystack = f"{task.title} {task.description}".lower()
+    return any(
+        marker in haystack
+        for marker in ("frontend", "landing page", "ui ", "user interface")
+    )
+
+
 def _task_guidance_section(task: ImplementationTask) -> str | None:
     """Build extra prompt guidance for integration or documentation tasks.
 
@@ -433,6 +571,20 @@ def _task_guidance_section(task: ImplementationTask) -> str | None:
             "5. Validate (use plan validation_commands when present)\n"
             "Describe the real wired application, not placeholders."
         )
+    if _is_frontend_task(task):
+        return (
+            "## Frontend guidance\n"
+            "Implement the FULL UI required by the acceptance criteria.\n"
+            "If criteria mention create/update/delete for users and/or "
+            "devices, include working forms/controls and matching fetch "
+            "calls for EVERY mentioned operation.\n"
+            "Fetch users from /api/users and devices from /api/devices, "
+            "then filter devices by user_id. Do not assume nested "
+            "user.devices unless the API actually returns that shape.\n"
+            "Prefer relative API paths (/api/...) when the backend serves "
+            "the UI from the same origin.\n"
+            "After each mutation, refresh the visible lists from the API."
+        )
     return None
 
 
@@ -446,6 +598,10 @@ def build_coder_prompt(
     mode: str | None = None,
     plan_diff: dict[str, Any] | None = None,
     current_task: dict[str, Any] | ImplementationTask | None = None,
+    check_retry_count: int = 0,
+    patch_targets: list[str] | None = None,
+    check_feedback: list[str] | None = None,
+    patch_file_contents: dict[str, str] | None = None,
 ) -> str:
     """Build the human prompt for one coder invocation.
 
@@ -458,6 +614,11 @@ def build_coder_prompt(
         mode: Optional explicit coder mode.
         plan_diff: Optional manifest diff for plan-revision mode.
         current_task: Task assigned by the dispatcher for this call.
+        check_retry_count: Active-task check retry counter from the
+            dispatcher (``0`` on the first attempt).
+        patch_targets: Paths that should be patched on a check retry.
+        check_feedback: Syntax/validation/integration feedback strings.
+        patch_file_contents: Current on-disk contents for patch targets.
 
     Returns:
         Prompt text for the tool-calling model.
@@ -477,9 +638,18 @@ def build_coder_prompt(
             f"- {spec.path} [{spec.file_type}] depends_on={spec.depends_on}: "
             f"{spec.purpose}"
         )
+    targets = [
+        _normalize_path(path)
+        for path in (patch_targets or [])
+        if _normalize_path(path)
+    ]
+    feedback_items = [
+        str(item).strip() for item in (check_feedback or []) if str(item).strip()
+    ]
 
     sections = [
-        f"## Mode\n{resolved_mode} (current iteration={iteration})",
+        f"## Mode\n{resolved_mode} (current iteration={iteration}, "
+        f"check_retry_count={check_retry_count})",
         f"## User request\n{user_request.strip()}",
         "## Plan summary\n"
         f"project_name={plan.project_name}\n"
@@ -535,6 +705,48 @@ def build_coder_prompt(
         ]
     )
 
+    if resolved_mode == "feedback_patch" or check_retry_count > 0:
+        target_lines = (
+            "\n".join(f"- {path}" for path in targets)
+            if targets
+            else "- (all task files)"
+        )
+        feedback_lines = (
+            "\n".join(f"- {item}" for item in feedback_items)
+            if feedback_items
+            else "- (see Current task description / acceptance criteria)"
+        )
+        file_blocks: list[str] = []
+        for path, content in (patch_file_contents or {}).items():
+            file_blocks.append(f"### {path}\n```\n{content}\n```")
+        files_block = (
+            "\n\n".join(file_blocks)
+            if file_blocks
+            else "(no on-disk patch targets loaded; create missing files)"
+        )
+        sections.append(
+            "## Feedback patch (check retry)\n"
+            f"check_retry_count={check_retry_count}. A previous attempt for "
+            "this task failed syntax, validation, or integration checks.\n"
+            "The previous patch did NOT resolve the feedback below — do not "
+            "repeat the same ineffective change.\n"
+            "Do NOT delete or recreate the whole task from scratch.\n"
+            "You MUST:\n"
+            "1. Inspect the Current patch-target file contents below.\n"
+            "2. Identify the exact lines that cause the check feedback.\n"
+            "3. Apply a targeted write_file that fixes that defect while "
+            "preserving working behavior.\n"
+            "4. For UI id/form bugs, prefer an explicit hidden input or "
+            "variable that is set on Edit click and read on Submit "
+            "(do not rely on an empty data-user-id=\"\" placeholder alone).\n"
+            "5. Create a patch-target file only when it is missing.\n"
+            "6. Do not finish without changing at least one file that "
+            "addresses the feedback.\n\n"
+            f"Patch targets:\n{target_lines}\n\n"
+            f"Check feedback to fix:\n{feedback_lines}\n\n"
+            f"Current patch-target file contents:\n{files_block}"
+        )
+
     if resolved_mode == "plan_revision":
         diff = plan_diff or {}
         added = list(diff.get("added") or [])
@@ -587,10 +799,17 @@ def build_coder_prompt(
             "without redesigning the project structure."
         )
 
-    sections.append(
-        "Use tools to implement only the Current task files, then stop with "
-        "a short summary of this task."
-    )
+    if resolved_mode == "feedback_patch" or check_retry_count > 0:
+        sections.append(
+            "Use tools to write_file the fixed patch targets now (file "
+            "contents are already provided above), then stop with a short "
+            "summary of the exact defect you fixed."
+        )
+    else:
+        sections.append(
+            "Use tools to implement only the Current task files, then stop with "
+            "a short summary of this task."
+        )
     return "\n\n".join(sections)
 
 
@@ -893,6 +1112,7 @@ def coder_node(
         )
 
     current_task = dict(state.get("current_task") or {})
+    check_retry_count = int(state.get("check_retry_count") or 0)
     candidate = candidate_dir(workspace_path)
     tools = WorkspaceFileTools(
         candidate,
@@ -903,6 +1123,18 @@ def coder_node(
     existing_files = tools.list_files()
     findings = extract_findings(state)
     user_request = str(state.get("user_request") or plan.objective)
+    coder_result_prior = dict(state.get("coder_result") or {})
+    patch_targets = collect_patch_targets(
+        current_task=current_task,
+        coder_result=coder_result_prior,
+        existing_files=existing_files,
+    )
+    check_feedback = collect_check_feedback(state)
+    patch_file_contents = (
+        load_patch_file_contents(tools, patch_targets)
+        if check_retry_count > 0 and patch_targets
+        else {}
+    )
     mode = select_coder_mode(state, existing_files)
     plan_diff = dict(state.get("plan_diff") or {})
 
@@ -918,6 +1150,10 @@ def coder_node(
                 mode=mode,
                 plan_diff=plan_diff,
                 current_task=current_task,
+                check_retry_count=check_retry_count,
+                patch_targets=patch_targets,
+                check_feedback=check_feedback,
+                patch_file_contents=patch_file_contents,
             )
         ),
     ]
@@ -971,6 +1207,40 @@ def coder_node(
         current_task=current_task,
     )
 
+    if check_retry_count > 0 and patch_targets:
+        mutated = {
+            _normalize_path(path)
+            for path in (result.created_files + result.modified_files)
+        }
+        untouched = [path for path in patch_targets if path not in mutated]
+        if not mutated:
+            # Soft-fail: keep routing through syntax/validation so the
+            # dispatcher can retry again with check feedback.
+            issue = (
+                "feedback patch made no file changes; expected edits for: "
+                + ", ".join(patch_targets)
+            )
+            if issue not in result.unresolved_issues:
+                result.unresolved_issues.append(issue)
+            result.summary = (
+                (result.summary.rstrip() + " ").lstrip()
+                + "Feedback patch incomplete: no files were modified."
+            ).strip()
+            logger.warning(
+                "feedback patch made no changes for check_retry_count=%s "
+                "targets=%s",
+                check_retry_count,
+                patch_targets,
+            )
+        elif untouched:
+            logger.info(
+                "feedback patch left %s target(s) unchanged for "
+                "check_retry_count=%s: %s",
+                len(untouched),
+                check_retry_count,
+                untouched,
+            )
+
     # Missing mandatory in-scope files are a soft failure only when nothing
     # was produced; otherwise surface them in unresolved_issues and return
     # to the dispatcher so the remaining tasks (or review) can run.
@@ -1008,9 +1278,13 @@ __all__ = [
     "build_coder_prompt",
     "build_coder_result",
     "coder_node",
+    "collect_check_feedback",
+    "collect_patch_targets",
     "create_coder_llm",
     "extract_findings",
+    "load_patch_file_contents",
     "run_tool_loop",
     "select_coder_mode",
     "topological_file_order",
+    "validate_plan",
 ]
