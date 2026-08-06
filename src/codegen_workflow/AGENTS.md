@@ -19,13 +19,14 @@ The codegen flow is the complete system that integrates the API, nodes, schemas,
 
 ## State
 
-The state should be defined with syntax and integration check flags in order to determine if the stage was completed sucessfully.
-There should be defined a property called feedback for both syntax and integration, in case the graph needs to route from these nodes to the dispatcher.
+The state should be defined with syntax, validation, and integration check flags in order to determine if the stage was completed sucessfully.
+There should be defined a property called feedback for syntax, validation, and integration, in case the graph needs to route from these nodes to the dispatcher.
+``iteration`` increments only when a full task queue finishes (not on per-task check retries). ``check_retry_count`` bounds syntax/validation/integration retries for the active task.
 
 ## Routing
 
-The routes should be planner -> dispatcher -> coder -> syntax check -> integration check -> reviewer -> human gate.
-In case the syntax check or integration check fail return to dipacther.
+The routes should be planner -> dispatcher -> coder -> syntax check -> validation -> dispatcher (next task) -> integration check (only after all tasks pass) -> reviewer -> human gate.
+In case the syntax check, validation, or integration check fail return to dispatcher.
 In case the human gate request_changes option was selected return to planner.
 
 ## Stack
