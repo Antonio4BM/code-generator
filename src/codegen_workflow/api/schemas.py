@@ -15,6 +15,7 @@ RunStatus = Literal[
     "completed",
     "aborted",
     "max_iterations_reached",
+    "check_retries_exhausted",
     "planner_failed",
     "coder_failed",
     "reviewer_failed",
@@ -33,6 +34,7 @@ TERMINAL_FAILURE_STATUSES: frozenset[str] = frozenset(
     {
         "aborted",
         "max_iterations_reached",
+        "check_retries_exhausted",
         "planner_failed",
         "coder_failed",
         "reviewer_failed",
@@ -57,7 +59,7 @@ class RunTicketRequest(BaseModel):
     max_iterations: int | None = Field(
         default=None,
         ge=1,
-        le=4,
+        le=15,
         description="Optional bounded number of implementation attempts.",
     )
 

@@ -289,6 +289,10 @@ class WorkflowService:
             "max_iterations_reached": (
                 "Maximum iterations reached; result was not approved."
             ),
+            "check_retries_exhausted": (
+                "Syntax/validation/integration retries for the current "
+                "task were exhausted; result was not approved."
+            ),
             "planner_failed": "Planner failed to produce a valid plan.",
             "coder_failed": "Coder failed to produce a valid implementation.",
             "reviewer_failed": "Reviewer failed to produce a valid review.",
@@ -375,6 +379,7 @@ class WorkflowService:
             "completed",
             "aborted",
             "max_iterations_reached",
+            "check_retries_exhausted",
             "planner_failed",
             "coder_failed",
             "reviewer_failed",
